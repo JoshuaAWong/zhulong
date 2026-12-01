@@ -12,8 +12,13 @@ public sealed class RuleEngine(RuntimeSettings settings)
     readonly Dictionary<string, List<Point>> histories = [];
     readonly Dictionary<string, double> redlineNotified = [];
     readonly Dictionary<string, double> lastSeen = [];
+    readonly MemoryAlertLifecycle memoryAlerts = new(settings);
 
-    public IReadOnlyList<AlertDecision> Evaluate(SystemSnapshot snapshot, double monotonicSeconds)
+    internal IReadOnlySet<int> MemoryAlertProcessIds => memoryAlerts.ProcessIds;
+    internal IReadOnlyList<MemoryAlertNotice> RecoveredMemoryAlerts => memoryAlerts.Recoveries;
+    internal IReadOnlyList<MemoryAlertNotice> CurrentMemoryAlerts => memoryAlerts.Current;
+
+    public IReadOnlyList<AlertDecision> Evaluate(SystemSnapshot snapshot, double monotonicSeconds, Func<int, long, bool>? hasExited = null)
     {
         var output = new List<AlertDecision>();
         if (Check("commit_high", snapshot.CommitPercent >= settings.Alerts.CommitEnter, snapshot.CommitPercent, settings.Alerts.CommitSeconds, monotonicSeconds, true))
@@ -78,6 +83,8 @@ public sealed class RuleEngine(RuntimeSettings settings)
         }
         foreach (var key in lastSeen.Where(pair => monotonicSeconds - pair.Value > 1800).Select(pair => pair.Key).ToArray())
         { lastSeen.Remove(key); histories.Remove(key); redlineNotified.Remove(key); windows.Remove("leak:" + key); }
+        memoryAlerts.Observe(snapshot, rows, anomalies, output, hasExited);
+        if (memoryAlerts.Recoveries.Any(notice => notice.Key == "commit")) windows.Remove("commit_high");
         return output;
     }
 
@@ -89,7 +96,7 @@ public sealed class RuleEngine(RuntimeSettings settings)
         var evidence = growth is null ? "" : $"{growth.Name} 在 {growth.Minutes:F0} 分钟内私有提交增加 {growth.GrowthGb:F2} GB。";
         return $"提交占用 {snapshot.CommitPercent:F1}%{headroom}。{evidence}" +
             "查看系统总览的进程榜，先保存工作并退出确认闲置的应用，保留正在使用的游戏和模拟器。" +
-            $"进入 {settings.Alerts.CommitEnter:G}% 持续 {settings.Alerts.CommitSeconds} 秒提醒，回落至 {settings.Alerts.CommitExit:G}% 解除。";
+            $"进入 {settings.Alerts.CommitEnter:G}% 持续 {settings.Alerts.CommitSeconds} 秒提醒，回落至 {settings.Alerts.CommitExit:G}% 后确认恢复。";
     }
 
     bool Check(string key, bool? condition, double? value, double duration, double now, bool hysteresis = false)

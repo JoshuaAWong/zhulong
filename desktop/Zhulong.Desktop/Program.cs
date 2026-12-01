@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
+using Microsoft.Win32;
 using Zhulong.Runtime.Application;
 using Forms = System.Windows.Forms;
 
@@ -20,6 +21,7 @@ internal static class Program
     static SystemSnapshot? traySnapshot;
     static Forms.NotifyIcon? tray;
     static System.Drawing.Icon? trayIcon;
+    static MemoryNotifications? memoryNotifications;
     static string directory = "";
     static bool quitting;
     static bool restartRequested;
@@ -41,7 +43,13 @@ internal static class Program
         if (args.Length == 2 && args[0] == "--self-test") return DesktopSelfTests.Run(args[1]);
         if(args.Length==3&&args[0]=="--self-test-native")return NativeSafety(args[1],args[2]);
         if(args.Length==3&&args[0]=="--runtime-probe")return RuntimeProbe.Run(args[1],int.Parse(args[2]));
-        if(args.Length==1&&args[0]=="--uninstall-tasks"){StartupTasks.RemoveOwnedAsync(Path.Combine(AppContext.BaseDirectory,"data")).GetAwaiter().GetResult();return 0;}
+        if(args.Length==1&&args[0]=="--uninstall-tasks")
+        {
+            directory = Path.Combine(AppContext.BaseDirectory, "data");
+            StartupTasks.RemoveOwnedAsync(directory).GetAwaiter().GetResult();
+            MemoryNotifications.Unregister(ReportMemoryNotification);
+            return 0;
+        }
         if(args.Length==2&&args[0]=="--diagnose")return WriteDiagnostics(args[1]);
         if (args.Length > 0 && (args[0] == "--enable-logon-startup" || args[0] == "--disable-logon-startup"))
             return args.Length == 1 ? ConfigureLogonFromCommandLine(args[0] == "--enable-logon-startup") : 2;
@@ -110,6 +118,15 @@ internal static class Program
                 registration = ThreadPool.RegisterWaitForSingleObject(wake,
                     (_, _) => application.Dispatcher.BeginInvoke(OpenWindow), null, Timeout.Infinite, false);
                 hub.Notified += value => application.Dispatcher.BeginInvoke(()=> { if(!quitting&&tray is not null){tray.BalloonTipTitle=value.Title;tray.BalloonTipText=value.Text;tray.BalloonTipIcon=value.Level=="error"?Forms.ToolTipIcon.Error:Forms.ToolTipIcon.Warning;tray.ShowBalloonTip(8000);} });
+                memoryNotifications = MemoryNotifications.Open(ReportMemoryNotification);
+                if (memoryNotifications is { } transport)
+                {
+                    hub.MemoryNoticeChanged += value => application.Dispatcher.BeginInvoke(() =>
+                    {
+                        if (!quitting) transport.Apply(value);
+                    });
+                    SystemEvents.SessionSwitch += OnNotificationSessionSwitch;
+                }
                 hub.Start();
                 WriteLifecycle("app_started", new { pid = Environment.ProcessId });
                 RestoreDock();
@@ -133,11 +150,23 @@ internal static class Program
             StartupTasks.WaitForIdleAsync().GetAwaiter().GetResult();
             ClosePortalAsync().GetAwaiter().GetResult();
             if (hub is not null) { hub.StopAsync().GetAwaiter().GetResult(); hub.Dispose(); }
+            if (memoryNotifications is not null)
+            {
+                SystemEvents.SessionSwitch -= OnNotificationSessionSwitch;
+                memoryNotifications.Clear();
+            }
             singleton.ReleaseMutex();
             if(restartRequested)
             {var next=new ProcessStartInfo(Environment.ProcessPath!){UseShellExecute=true};next.ArgumentList.Add("--data-dir");next.ArgumentList.Add(directory);try{Process.Start(next);}catch(Exception error)when(error is System.ComponentModel.Win32Exception or IOException){WriteLifecycle("restart_failed",error.Message);MessageBox.Show(error.Message,"新版未能重新打开");}}
         }
     }
+
+    static void OnNotificationSessionSwitch(object sender, SessionSwitchEventArgs args)
+    {
+        if (args.Reason == SessionSwitchReason.SessionUnlock) hub?.RefreshMemoryNotices();
+    }
+
+    static void ReportMemoryNotification(string detail) => WriteLifecycle("memory_notification", detail);
 
     static void OpenTrayMenu()
     {

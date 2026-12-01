@@ -285,9 +285,57 @@ public static partial class RuntimeSafetyTests
         Check(configuredAlert.Text.Contains("70%") && configuredAlert.Text.Contains("60%") &&
             configuredAlert.Text.Contains("进程榜") && !configuredAlert.Text.Contains("growing.exe"),
             "自定义阈值真实生效，无增长数据时提供排查入口");
+        CheckMemoryAlertRecovery(Check, Snapshot, now.UtcTicks);
         CheckCommitGrowth(Check, now.UtcTicks);
         CheckCpuTemperature(Check, now);
         return assertions;
+    }
+
+    static void CheckMemoryAlertRecovery(Action<bool, string> check,
+        Func<double?, double?, double?, double, SystemSnapshot> snapshot, long ticks)
+    {
+        var settings = new RuntimeSettings { WatchProcesses = [], Alerts = new(85, 80, 0) };
+        var engine = new RuleEngine(settings);
+        SystemSnapshot Sample(double? commit, double processCommit = 10) => snapshot(commit, 20, 10, processCommit);
+
+        engine.Evaluate(Sample(90), 0);
+        var notice = engine.CurrentMemoryAlerts.Single();
+        engine.Evaluate(Sample(94), 30);
+        check(engine.CurrentMemoryAlerts.Single().Key == notice.Key, "一轮提交异常共用同一个通知编号");
+        engine.Evaluate(Sample(80), 60);
+        engine.Evaluate(Sample(null), 90);
+        engine.Evaluate(Sample(80), 120);
+        check(engine.RecoveredMemoryAlerts.Count == 0, "采集失败打断两次有效恢复确认");
+        engine.Evaluate(Sample(79), 150);
+        var recovery = engine.RecoveredMemoryAlerts.Single();
+        check(recovery.Key == notice.Key && recovery.Recovered && recovery.Event.Text.Contains("94"),
+            "提交水位恢复后撤回原通知并记录峰值");
+        check(engine.Evaluate(Sample(90), 180).Any(alert => alert.Rule == "commit_high"),
+            "恢复后新的异常不受上一轮告警冷却阻塞");
+
+        var process = new RuleEngine(settings);
+        process.Evaluate(Sample(40, 25), 0);
+        var growing = process.CurrentMemoryAlerts.Single();
+        check(process.MemoryAlertProcessIds.Contains(456), "活动异常进程必须进入后续采样");
+        var missing = Sample(40) with { Processes = [] };
+        process.Evaluate(missing, 30, (_, _) => false);
+        check(process.RecoveredMemoryAlerts.Count == 0, "进程缺测但仍存活或身份未知时不撤回");
+        process.Evaluate(missing, 60, (pid, started) => pid == 456 && started == ticks - TimeSpan.TicksPerHour);
+        check(process.RecoveredMemoryAlerts.Single().Key == growing.Key && process.MemoryAlertProcessIds.Count == 0,
+            "确认原进程退出后撤回");
+
+        var reusedProcess = new RuleEngine(settings);
+        reusedProcess.Evaluate(Sample(40, 26), 90);
+        var reused = Sample(40) with { Processes = [new(456, "other.exe", 1, 0, 1, CreatedTicks: ticks)] };
+        reusedProcess.Evaluate(reused, 120);
+        check(reusedProcess.RecoveredMemoryAlerts.Single().Key == growing.Key, "PID 复用只结束旧进程的通知");
+
+        var valueRecovered = new RuleEngine(settings);
+        valueRecovered.Evaluate(Sample(40, 23), 0);
+        valueRecovered.Evaluate(Sample(40, 7), 30);
+        check(valueRecovered.RecoveredMemoryAlerts.Count == 0, "进程一次回落保留活动通知");
+        valueRecovered.Evaluate(Sample(40, 7), 60);
+        check(valueRecovered.RecoveredMemoryAlerts.Single().Recovered, "进程连续两次回落撤回通知");
     }
 
     static void CheckCpuTemperature(Action<bool, string> check, DateTimeOffset now)

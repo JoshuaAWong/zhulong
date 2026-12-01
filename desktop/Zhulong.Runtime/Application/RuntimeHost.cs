@@ -31,7 +31,7 @@ public sealed class RuntimeHost : IDisposable
     readonly Dictionary<string,AlertDecision> automaticPending=new();
     readonly Dictionary<string,string> failures=new();
     Task[] loops=[];Task? stopTask,activeManual;Task<object>? activeImport;
-    int started;double pausedUntil,mutedUntil,nextThrottle;SystemSnapshot? latest;
+    int started, refreshMemoryNotices;double pausedUntil,mutedUntil,nextThrottle;SystemSnapshot? latest;
     NativeCounters.CoreTimes[] readoutBaseline = [];
     LiveSystemReadout? liveReadout;
     LiveNetworkReadout? liveNetwork;
@@ -42,6 +42,8 @@ public sealed class RuntimeHost : IDisposable
     public LiveNetworkReadout? LiveNetwork => Volatile.Read(ref liveNetwork);
     public event Action<SystemSnapshot>? Sampled;
     public event Action<RuntimeEvent>? Notified;
+    public event Action<MemoryAlertNotice>? MemoryNoticeChanged;
+    public void RefreshMemoryNotices() => Interlocked.Exchange(ref refreshMemoryNotices, 1);
     public event Action<LiveSystemReadout>? ReadoutChanged;
     public event Action<LiveNetworkReadout>? LiveNetworkChanged;
     public RuntimeHost(string directory)
@@ -167,12 +169,14 @@ public sealed class RuntimeHost : IDisposable
 
     Task SampleAsync()
     {
-        var value=monitor.Collect();
+        var value=monitor.Collect(rules.MemoryAlertProcessIds);
         value.Metrics![DesktopFrameMonitor.MetricName]=desktopFrames.BeginSave(value.Timestamp);
-        var decisions=rules.Evaluate(value,Clock).ToArray();
+        var decisions=rules.Evaluate(value,Clock, ProcessEnded).ToArray();
         var events=decisions.Select(d=>new RuntimeEvent(value.Timestamp,d.Title,d.Text,d.Level,"alert",d.ProcessName)).ToList();
         var prior=Volatile.Read(ref latest);
         if(!string.IsNullOrEmpty(value.Error)&&value.Error!=prior?.Error)events.Add(new(value.Timestamp,"部分指标采集失败",value.Error,"warning"));
+        var freshEvents = events.Count;
+        events.AddRange(rules.RecoveredMemoryAlerts.Select(notice => notice.Event));
         Volatile.Write(ref latest,value);
         Exception? storageError=null;
         try{lock(storeGate)store.Save(value,events);desktopFrames.CompleteSave();}
@@ -182,7 +186,7 @@ public sealed class RuntimeHost : IDisposable
             foreach(var d in decisions.Where(x=>x.SuggestedAction is not null))pending[Guid.NewGuid().ToString("N")]=d;
             while(pending.Count>30)pending.Remove(pending.Keys.First());
         }
-        foreach(var item in events)if(!Muted&&Settings.Notifications)Notified?.Invoke(item);
+        PublishNotices(decisions, events, freshEvents);
         Sampled?.Invoke(value);
         try{WriteHeartbeat(value.Timestamp);lock(failures)failures.Remove("心跳");}
         catch(Exception error)when(error is IOException or UnauthorizedAccessException){lock(failures)failures["心跳"]=error.Message;WriteDiagnostic("心跳",error.Message);}
@@ -195,6 +199,40 @@ public sealed class RuntimeHost : IDisposable
         }
         return Task.CompletedTask;
     }
+    void PublishNotices(AlertDecision[] decisions, IReadOnlyList<RuntimeEvent> events, int freshEvents)
+    {
+        foreach (var notice in rules.RecoveredMemoryAlerts) MemoryNoticeChanged?.Invoke(notice);
+        var refresh = Interlocked.Exchange(ref refreshMemoryNotices, 0) != 0;
+        if (Muted || !Settings.Notifications) return;
+        var published = new HashSet<string>();
+        for (var i = 0; i < freshEvents; i++)
+        {
+            var item = events[i];
+            var key = i < decisions.Length ? MemoryAlertLifecycle.Key(decisions[i]) : null;
+            if (key is null) Notified?.Invoke(item);
+            else
+            {
+                MemoryNoticeChanged?.Invoke(new(key, item));
+                published.Add(key);
+            }
+        }
+        if (refresh)
+            foreach (var notice in rules.CurrentMemoryAlerts)
+                if (!published.Contains(notice.Key)) MemoryNoticeChanged?.Invoke(notice);
+    }
+
+    static bool ProcessEnded(int pid, long created)
+    {
+        try
+        {
+            using var process = Process.GetProcessById(pid);
+            return process.HasExited || process.StartTime.ToUniversalTime().Ticks != created;
+        }
+        catch (ArgumentException) { return true; }
+        catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
+        { return false; }
+    }
+
     async Task ProcessActionsAsync()
     {
         if(Paused)return;

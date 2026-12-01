@@ -29,7 +29,7 @@ public sealed class SystemMonitor : IDisposable
         manualTrimActivity.Read(Stopwatch.GetTimestamp());
     public Task CollectSlowAsync(CancellationToken cancellationToken) => slow.CollectAsync(cancellationToken);
 
-    public SystemSnapshot Collect()
+    public SystemSnapshot Collect(IReadOnlySet<int>? observedProcessIds = null)
     {
         var now = DateTimeOffset.UtcNow;
         var metrics = slow.Snapshot(now);
@@ -67,7 +67,8 @@ public sealed class SystemMonitor : IDisposable
         var selected = processes.OrderByDescending(value => value.CommitGb).Take(5)
             .Concat(processes.Where(value => value.CpuPercent.HasValue).OrderByDescending(value => value.CpuPercent).Take(5))
             .Concat(processes.Where(value => value.ReadMbS.HasValue).OrderByDescending(value => value.ReadMbS + value.WriteMbS).Take(5))
-            .Concat(processes.Where(value => watch.Contains(value.Name))).DistinctBy(value => value.Pid).ToList();
+            .Concat(processes.Where(value => watch.Contains(value.Name) || observedProcessIds?.Contains(value.Pid) == true))
+            .DistinctBy(value => value.Pid).ToList();
         var cpuTop = processes.Where(value => value.CpuPercent.HasValue).MaxBy(value => value.CpuPercent);
         var ioTop = processes.Where(value => value.ReadMbS.HasValue).MaxBy(value => value.ReadMbS + value.WriteMbS);
         Put(metrics, now, "cpu_top_pct", cpuTop?.CpuPercent, "%", cpuTop?.Name, cpuTop is null ? processes.Count == 0 ? "unavailable" : "warming" : "ok");
