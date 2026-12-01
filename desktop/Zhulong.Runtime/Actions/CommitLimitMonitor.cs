@@ -42,11 +42,17 @@ internal sealed class CommitLimitMonitor(RuntimeSettings settings, Action<Runtim
                         var policy = group.FirstOrDefault(limit => commit >= limit.ApplyAtGb &&
                             string.Equals(image, Path.GetFullPath(limit.ExecutablePath), StringComparison.OrdinalIgnoreCase));
                         if (policy is null) continue;
+                        if (policy.MuMuInstance is { } instance &&
+                            !MuMuLimitIdentity.Matches(policy.ExecutablePath, instance, pid, created)) continue;
                         var result = CommitLimitJob.TryApply(pid, created, Path.GetFullPath(policy.ExecutablePath),
                             checked((ulong)Math.Ceiling(policy.MaxCommitGb * GiB)));
+                        // 实例窗口位于前台时暂缓，下一轮再判断新启动的同一实例。
+                        if (policy.MuMuInstance is not null && result.Status == "skipped:foreground") continue;
                         attempted[identity] = new Attempt(policy.Name, result.Job);
+                        var target = policy.MuMuInstance is { } scoped
+                            ? policy.Name + FormattableString.Invariant($" Android {scoped.AndroidVersion} #{scoped.Index}") : policy.Name;
                         var detail = string.Create(CultureInfo.InvariantCulture,
-                            $"{policy.Name} · PID {pid} · 当前 {commit:F2} GiB · 上限 {policy.MaxCommitGb:F2} GiB · {result.Status}");
+                            $"{target} · PID {pid} · 当前 {commit:F2} GiB · 上限 {policy.MaxCommitGb:F2} GiB · {result.Status}");
                         Record(detail, result.Job is null ? "warning" : "info");
                     }
                     catch (Exception error) when (error is Win32Exception or InvalidOperationException or NotSupportedException)

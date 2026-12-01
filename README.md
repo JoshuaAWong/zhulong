@@ -38,7 +38,7 @@
 
 Windows 通知中心的提交内存和进程内存提醒会在确认恢复后自动撤回。事件账本仍记录告警与恢复，可查看峰值。系统通知受限时，可在烛龙事件账本查看记录。
 
-进程提交硬限从原生设置启用。高级 JSON 中的 `CommitLimits` 条目填写 `Name`、`ExecutablePath`、`ApplyAtGb` 与 `MaxCommitGb`。开关默认关闭，保存后重启生效。系统拒绝超限的新申请，可能让目标任务退出。烛龙启动前已运行的目标以及共享的 MuMu 设备进程保持观察。目标已有 Job 时，可在 Windows 允许嵌套的前提下追加限制。普通名单的 `AlertOnly` 字段可单独配置只告警。
+进程提交硬限从原生设置启用。高级 JSON 中的 `CommitLimits` 条目填写 `Name`、`ExecutablePath`、`ApplyAtGb` 与 `MaxCommitGb`。开关默认关闭，保存后重启生效。系统拒绝超限的新申请，可能让目标任务退出。烛龙启动前已运行的目标保持观察。MuMu 规则还须在条目中填写 `MuMuInstance` 的 `Index`、`AndroidVersion`、`CreatedTimestamp`。只有与该实例当前启动日志相符的宿主 PID 才会加入 Job。目标已有 Job 时，可在 Windows 允许嵌套的前提下追加限制。普通名单的 `AlertOnly` 字段可单独配置只告警。
 
 在桌面「AI 账本」点击「更新账户用量与额度」，通过当前登录的 Codex CLI 读取账户累计、近期日用量和套餐窗口的已用、剩余及重置倒计时。本机请求累计与会话快照仍可独立读取。缺少 Codex CLI、未登录或接口不可用时，页面标明数据状态和来源。
 

@@ -89,11 +89,14 @@ public sealed class SettingsStore(string directory)
                 !string.Equals(Path.GetExtension(limit.ExecutablePath), ".exe", StringComparison.OrdinalIgnoreCase) ||
                 !string.Equals(Path.GetFileName(limit.ExecutablePath), limit.Name, StringComparison.OrdinalIgnoreCase) ||
                 Actions.SafetyPolicy.NameBlocked(limit.Name) ||
-                Actions.SafetyPolicy.Normalize(limit.Name) == "mumunxdevice" ||
                 !double.IsFinite(limit.ApplyAtGb) || !double.IsFinite(limit.MaxCommitGb) ||
                 limit.ApplyAtGb <= 0 || limit.MaxCommitGb <= limit.ApplyAtGb || limit.MaxCommitGb > int.MaxValue ||
                 !paths.Add(Path.GetFullPath(limit.ExecutablePath)))
-                throw new ArgumentException("提交硬限须填写唯一的绝对 EXE 路径和匹配的文件名，启用水位须小于硬上限。系统、受保护进程和 MuMu 共享路径不适用。");
+                throw new ArgumentException("提交硬限须填写唯一的绝对 EXE 路径和匹配的文件名，启用水位须小于硬上限。系统和受保护进程不适用。");
+            var isMuMu = Actions.SafetyPolicy.Normalize(limit.Name) == "mumunxdevice";
+            if (isMuMu ? limit.MuMuInstance is not { } instance || !Actions.MuMuLimitIdentity.ValidPath(limit.ExecutablePath, instance)
+                : limit.MuMuInstance is not null)
+                throw new ArgumentException("MuMu 规则须指定匹配的安装路径、Android 版本、实例编号与创建时间。");
         }
     }
 }

@@ -294,6 +294,7 @@ public static partial class RuntimeSafetyTests
         Check(warningRules.Evaluate(Snapshot(40, core: 10), 0).Single().SuggestedAction is null,
             "仅告警的进程水位事件不生成终止建议");
         CheckMemoryAlertRecovery(Check, Snapshot, now.UtcTicks);
+        CheckMuMuIdentity(Check, now);
         CheckCommitGrowth(Check, now.UtcTicks);
         CheckCpuTemperature(Check, now);
         return assertions;
@@ -344,6 +345,40 @@ public static partial class RuntimeSafetyTests
         check(valueRecovered.RecoveredMemoryAlerts.Count == 0, "进程一次回落保留活动通知");
         valueRecovered.Evaluate(Sample(40, 7), 60);
         check(valueRecovered.RecoveredMemoryAlerts.Single().Recovered, "进程连续两次回落撤回通知");
+    }
+
+    static void CheckMuMuIdentity(Action<bool, string> check, DateTimeOffset now)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "zhulong-mumu-test-" + Guid.NewGuid().ToString("N"));
+        var image = Path.Combine(root, "nx_device", "15.0", "shell", "MuMuNxDevice.exe");
+        var machine = Path.Combine(root, "vms", "MuMuPlayer-15.0-1");
+        var config = Path.Combine(Directory.CreateDirectory(Path.Combine(machine, "configs")).FullName, "extra_config.json");
+        var log = Path.Combine(Directory.CreateDirectory(Path.Combine(machine, "logs")).FullName, "VBox.log");
+        var created = (now - DateTimeOffset.UnixEpoch).Ticks / 10;
+        var scoped = new MuMuInstanceLimit(1, "15.0", created);
+        const int pid = 12345;
+        void WriteLog(DateTimeOffset logTime, int logPid) => File.WriteAllText(log, FormattableString.Invariant(
+            $"00:00:00.000000 Log opened {logTime.UtcDateTime:yyyy-MM-ddTHH:mm:ss}.012345678Z\n00:00:00.000000 Process ID: {logPid}\n"),
+            System.Text.Encoding.UTF8);
+        try
+        {
+            File.WriteAllText(config, FormattableString.Invariant($"{{\"createTime\":{created}}}"), System.Text.Encoding.UTF8);
+            WriteLog(now.AddSeconds(3), pid);
+            SettingsStore.Validate(new RuntimeSettings { CommitLimits = [new("MuMuNxDevice.exe", image, 10, 32, scoped)] });
+            check(MuMuLimitIdentity.Matches(image, scoped, pid, now.UtcTicks), "MuMu 仅在当前日志与稳定实例身份都匹配时通过");
+            check(!MuMuLimitIdentity.Matches(image, scoped, pid + 1, now.UtcTicks), "同路径其他实例进程不得通过");
+            check(!MuMuLimitIdentity.Matches(image, scoped with { CreatedTimestamp = created + 1 }, pid, now.UtcTicks),
+                "复用实例序号不能绕过创建身份");
+            check(!MuMuLimitIdentity.Matches(image, scoped with { Index = 2 }, pid, now.UtcTicks), "其他实例目录不得通过");
+            check(!MuMuLimitIdentity.ValidPath(image, scoped with { AndroidVersion = "12.0" }), "Android 版本须匹配镜像路径");
+            WriteLog(now.AddMinutes(-1), pid);
+            check(!MuMuLimitIdentity.Matches(image, scoped, pid, now.UtcTicks), "旧日志即使 PID 相同也不得通过");
+            WriteLog(now.AddMinutes(1), pid);
+            check(!MuMuLimitIdentity.Matches(image, scoped, pid, now.UtcTicks), "超出本次启动时间窗的日志不得通过");
+            File.Move(log, log + ".1");
+            check(!MuMuLimitIdentity.Matches(image, scoped, pid, now.UtcTicks), "当前日志缺失时不得用轮转日志授权");
+        }
+        finally { Directory.Delete(root, recursive: true); }
     }
 
     static void CheckCpuTemperature(Action<bool, string> check, DateTimeOffset now)
