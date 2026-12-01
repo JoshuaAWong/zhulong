@@ -30,7 +30,9 @@ public sealed record ActionResult(string Status, string Action, string Target, s
     public long? PrivateWorkingSetReductionBytes { get; init; }
 }
 public sealed record ProcessPolicy(string Name, double MaxCommitGb = 15, int MinAgeSeconds = 60,
-    int MaxActionsPerTenMinutes = 2, string? PathContains = null);
+    int MaxActionsPerTenMinutes = 2, string? PathContains = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool AlertOnly = false);
+public sealed record CommitLimitPolicy(string Name, string ExecutablePath, double ApplyAtGb, double MaxCommitGb);
 public sealed record TrimPolicy(string Name, double MinWorkingSetGb = 2, int MinAgeSeconds = 300,
     int MaxTrimsPerTenMinutes = 1, string? PathContains = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? ManualMinWorkingSetMiB = null);
@@ -52,6 +54,8 @@ public sealed class RuntimeSettings
     public bool ShowResourceDockOnStartup { get; set; } = true;
     public bool ThrottleEnabled { get; set; }
     public bool MemoryTrimEnabled { get; set; }
+    public bool CommitLimitsEnabled { get; set; }
+    public List<CommitLimitPolicy> CommitLimits { get; set; } = [];
     public List<ProcessPolicy> WatchProcesses { get; set; } = [new("HYPHelper.exe", PathContains: "miHoYo Launcher")];
     public List<ThrottlePolicy> ThrottleRules { get; set; } = [new("ToDesk.exe"),new("AweSun.exe"),new("sunloginclient.exe")];
     public List<string> AutoKill { get; set; } = [];

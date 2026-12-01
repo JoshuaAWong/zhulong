@@ -44,6 +44,11 @@ public static partial class RuntimeSafetyTests
         Check((await Kill(security, securitySettings)).Status == "blocked:protected_process" && security.FindCalls == 0, "安全软件先于枚举硬阻断");
         var notAllowed = Fake(); var empty = Settings(); empty.WatchProcesses = [];
         Check((await Kill(notAllowed, empty)).Status == "skipped:not_whitelisted", "非白名单拒绝");
+        var alertFixture = Fake();
+        var alertOnly = Settings();
+        alertOnly.WatchProcesses = [policy with { AlertOnly = true }];
+        Check((await Kill(alertFixture, alertOnly)).Status == "skipped:alert_only" && alertFixture.Kills == 0,
+            "仅告警的水位名单禁止升级为终止动作");
         var automated = Fake();
         await using (var coordinator = new ActionCoordinator(Settings(), automated, new FakeServices(), utcNow: () => now))
             Check((await coordinator.ExecuteAsync("kill_process", Decision(automated), CancellationToken.None, automatic: true)).Status == "skipped:automatic_disabled" && automated.FindCalls == 0, "自动动作默认关闭");
@@ -285,6 +290,9 @@ public static partial class RuntimeSafetyTests
         Check(configuredAlert.Text.Contains("70%") && configuredAlert.Text.Contains("60%") &&
             configuredAlert.Text.Contains("进程榜") && !configuredAlert.Text.Contains("growing.exe"),
             "自定义阈值真实生效，无增长数据时提供排查入口");
+        var warningRules = new RuleEngine(new RuntimeSettings { WatchProcesses = [new("growing.exe", 8, AlertOnly: true)] });
+        Check(warningRules.Evaluate(Snapshot(40, core: 10), 0).Single().SuggestedAction is null,
+            "仅告警的进程水位事件不生成终止建议");
         CheckMemoryAlertRecovery(Check, Snapshot, now.UtcTicks);
         CheckCommitGrowth(Check, now.UtcTicks);
         CheckCpuTemperature(Check, now);

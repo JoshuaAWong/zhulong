@@ -73,7 +73,27 @@ public sealed class SettingsStore(string directory)
             throw new ArgumentException("安全软件、系统关键进程和烛龙自身不能进入处置或限流白名单。");
         if (value.ThrottleRules.Any(p => string.IsNullOrWhiteSpace(p.Name) || p.Cores < 1 || p.Mode is not ("spread" or "tail" or "explicit") || p.Mode=="explicit"&&(p.CpuIndices is null||p.CpuIndices.Count is <1 or >64||p.CpuIndices.Any(i=>i is <0 or >63)) || p.Priority is not ("below_normal" or "normal")))
             throw new ArgumentException("限流策略无效。");
+        ValidateCommitLimits(value.CommitLimits);
         if (value.PingEnabled && !System.Net.IPAddress.TryParse(value.PingHost, out _))
             throw new ArgumentException("公网延迟目标须填写IP地址。");
+    }
+
+    static void ValidateCommitLimits(IReadOnlyList<CommitLimitPolicy>? limits)
+    {
+        if (limits is null || limits.Count > 50) throw new ArgumentException("提交硬限名单不能为空值或超过50项。");
+        var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var limit in limits)
+        {
+            if (limit is null || string.IsNullOrWhiteSpace(limit.Name) || string.IsNullOrWhiteSpace(limit.ExecutablePath) ||
+                !Path.IsPathFullyQualified(limit.ExecutablePath) || !Path.HasExtension(limit.ExecutablePath) ||
+                !string.Equals(Path.GetExtension(limit.ExecutablePath), ".exe", StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(Path.GetFileName(limit.ExecutablePath), limit.Name, StringComparison.OrdinalIgnoreCase) ||
+                Actions.SafetyPolicy.NameBlocked(limit.Name) ||
+                Actions.SafetyPolicy.Normalize(limit.Name) == "mumunxdevice" ||
+                !double.IsFinite(limit.ApplyAtGb) || !double.IsFinite(limit.MaxCommitGb) ||
+                limit.ApplyAtGb <= 0 || limit.MaxCommitGb <= limit.ApplyAtGb || limit.MaxCommitGb > int.MaxValue ||
+                !paths.Add(Path.GetFullPath(limit.ExecutablePath)))
+                throw new ArgumentException("提交硬限须填写唯一的绝对 EXE 路径和匹配的文件名，启用水位须小于硬上限。系统、受保护进程和 MuMu 共享路径不适用。");
+        }
     }
 }

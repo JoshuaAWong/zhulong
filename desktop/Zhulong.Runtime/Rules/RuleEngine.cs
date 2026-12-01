@@ -64,7 +64,7 @@ public sealed class RuleEngine(RuntimeSettings settings)
             var high = row?.CommitGb >= policy.MaxCommitGb;
             if (Check("watch:" + policy.Name, high, row?.CommitGb, 0, monotonicSeconds) && row is not null)
                 output.Add(new("watch_commit", "白名单进程超过水位", $"{row.Name}提交内存达到{row.CommitGb:F1}GB，阈值{policy.MaxCommitGb:F1}GB。",
-                    "warning", row.Name, row.Pid, row.CreatedTicks, "kill_process", policy.Name));
+                    "warning", row.Name, row.Pid, row.CreatedTicks, policy.AlertOnly ? null : "kill_process", policy.Name));
         }
         foreach (var policy in settings.RestartServiceRules)
         {

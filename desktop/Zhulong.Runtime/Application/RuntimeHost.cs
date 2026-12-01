@@ -23,6 +23,7 @@ public sealed class RuntimeHost : IDisposable
     readonly DesktopFrameMonitor desktopFrames=new();
     readonly RuleEngine rules;
     readonly ActionCoordinator actions;
+    readonly CommitLimitMonitor commitLimits;
     readonly AiUsageService usage;
     readonly AdditionalAiUsage additionalUsage;
     readonly CancellationTokenSource stopped=new();
@@ -53,6 +54,7 @@ public sealed class RuntimeHost : IDisposable
         store=new(Path.Combine(directory,"monitor.db"));monitor=new(Settings);rules=new(Settings);
         actions=new(Settings,statePath:Path.Combine(directory,"actions.json"),audit:result=>
         { Record(new(DateTimeOffset.UtcNow,"处置 · "+result.Action,result.Target+" · "+result.Status+" · "+result.Detail,result.Status=="ok"?"info":"warning","action"));return Task.CompletedTask; });
+        commitLimits = new(Settings, RecordCommitLimit);
         usage=new(Path.Combine(directory,"ai.db"));
         additionalUsage=new(directory);
         foreach(var policy in Settings.TrimProcesses)
@@ -80,6 +82,9 @@ public sealed class RuntimeHost : IDisposable
                RunLoop("AI统计",TimeSpan.FromSeconds(60),async()=>{await usage.RefreshAsync(stopped.Token);await additionalUsage.RefreshLocalAsync(stopped.Token);}),
                RunLoop("自身资源",TimeSpan.FromHours(1),()=>{using var process=Process.GetCurrentProcess();lock(storeGate)store.SaveSelf(DateTimeOffset.UtcNow,process.PrivateMemorySize64,process.WorkingSet64,process.HandleCount,process.TotalProcessorTime.TotalSeconds);return Task.CompletedTask;}),
                RunLoop("历史清理",TimeSpan.FromHours(6),()=>{lock(storeGate)store.Cleanup(Settings.RetentionDays);return Task.CompletedTask;})];
+        if (Settings.CommitLimitsEnabled && Settings.CommitLimits.Count != 0)
+            loops = [..loops, RunLoop("进程提交硬限", TimeSpan.FromSeconds(1), () =>
+            { commitLimits.Scan(allowNew: !Paused); return Task.CompletedTask; })];
     }
     Task RunLoop(string name,TimeSpan period,Func<Task> run)=>Task.Run(async()=>
     {
@@ -413,6 +418,12 @@ public sealed class RuntimeHost : IDisposable
     public Task<object> ImportLegacyAsync(string source)
     {lock(lifecycleGate){if(stopped.IsCancellationRequested)throw new InvalidOperationException("新版正在退出。");if(activeImport is{IsCompleted:false})throw new InvalidOperationException("已有历史导入在进行。");return activeImport=Task.Run(()=>{using var archive=new MonitorStore(Path.Combine(directory,"legacy.db"));return archive.ImportLegacy(source,stopped.Token);},stopped.Token);}}
     public void Record(RuntimeEvent value){lock(storeGate)store.AddEvent(value);}
+    void RecordCommitLimit(RuntimeEvent value)
+    {
+        try { Record(value); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
+        { WriteDiagnostic("进程提交硬限", value.Text + " · " + error.Message); }
+    }
     public SystemSnapshot CollectDiagnostic()=>monitor.Collect();
     public object Diagnostics()
     {
@@ -439,6 +450,7 @@ public sealed class RuntimeHost : IDisposable
         foreach(var loop in loops)try{await loop.ConfigureAwait(false);}catch(OperationCanceledException){}
         if(activeManual is not null)try{await activeManual.ConfigureAwait(false);}catch(OperationCanceledException){}catch(Exception error)when(error is not(OutOfMemoryException or StackOverflowException)){WriteDiagnostic("手动操作",error.Message);}
         if(activeImport is not null)try{await activeImport.ConfigureAwait(false);}catch(OperationCanceledException){}catch(Exception error)when(error is not(OutOfMemoryException or StackOverflowException)){WriteDiagnostic("历史导入",error.Message);}
+        commitLimits.ReleaseAll();
         await actions.DisposeAsync().ConfigureAwait(false);
         await usage.DisposeAsync().ConfigureAwait(false);
         await additionalUsage.DisposeAsync().ConfigureAwait(false);

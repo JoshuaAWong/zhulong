@@ -95,6 +95,7 @@ public sealed partial class ActionCoordinator : IAsyncDisposable
         var policy = settings.WatchProcesses.FirstOrDefault(rule => Equal(rule.Name, target));
         policy ??= settings.AutoKill.Any(name => Equal(name, target)) ? new ProcessPolicy(target, 20) : null;
         if (policy is null) return new("skipped:not_whitelisted", action, target);
+        if (policy.AlertOnly) return new("skipped:alert_only", action, target);
         if (!state.Readable) return new("degraded:accounting_unavailable", action, target);
         if (OverLimit(action, target, policy.MaxActionsPerTenMinutes, 600)) return new("degraded:frequency_cap", action, target);
         // 不采用规则快照的旧水位；重新读取同名实例，再完整走安全链。

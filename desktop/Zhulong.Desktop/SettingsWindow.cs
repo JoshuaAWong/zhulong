@@ -20,7 +20,7 @@ internal sealed class SettingsWindow : Window
     readonly TextBlock status = new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 10, 0, 0) };
     readonly Dictionary<string, TextBox> numbers = new();
     readonly CheckBox notifications = new(), pingEnabled = new(), automatic = new(), throttle = new(), memoryTrim = new();
-    readonly CheckBox showDockAtStartup = new();
+    readonly CheckBox showDockAtStartup = new(), commitLimits = new();
     readonly TextBox pingHost = new();
     RuntimeSettings draft = new();
     int activeTab;
@@ -110,6 +110,7 @@ internal sealed class SettingsWindow : Window
         Toggle(panel, automatic, "自动执行白名单处置", "按显式策略结束泄漏进程或重启服务；保存时需要原生确认。");
         Toggle(panel, memoryTrim, "允许白名单内存整理", "仍需自动处置总开关、压力门槛与名单；只回收工作集，不降低提交额度。");
         Toggle(panel, throttle, "启用限流与错峰绑核", "独立开关；仅按已配置名单调整优先级与CPU核组。");
+        Toggle(panel, commitLimits, "启用进程提交内存硬限", "仅按高级页已配置的进程名、完整路径和水位限制新进程。超限的新内存申请会失败。");
         var thresholds = new StackPanel { Margin = new Thickness(0, 8, 0, 4) };
         Numeric(thresholds, "commitEnter", "提交水位进入（%）", "达到此值并持续足够时间后提醒。");
         Numeric(thresholds, "commitExit", "提交水位解除（%）", "须低于进入水位，形成迟滞以避免反复提醒。");
@@ -187,6 +188,7 @@ internal sealed class SettingsWindow : Window
         pingHost.IsEnabled = value.PingEnabled; automatic.IsChecked = value.AutomaticActions;
         throttle.IsChecked = value.ThrottleEnabled; memoryTrim.IsChecked = value.MemoryTrimEnabled;
         showDockAtStartup.IsChecked = value.ShowResourceDockOnStartup;
+        commitLimits.IsChecked = value.CommitLimitsEnabled;
     }
     RuntimeSettings ReadBasic()
     {
@@ -199,6 +201,7 @@ internal sealed class SettingsWindow : Window
         value.Notifications = notifications.IsChecked == true; value.PingEnabled = pingEnabled.IsChecked == true; value.PingHost = pingHost.Text.Trim();
         value.AutomaticActions = automatic.IsChecked == true; value.ThrottleEnabled = throttle.IsChecked == true; value.MemoryTrimEnabled = memoryTrim.IsChecked == true;
         value.ShowResourceDockOnStartup = showDockAtStartup.IsChecked == true;
+        value.CommitLimitsEnabled = commitLimits.IsChecked == true;
         value.Alerts = new AlertPolicy(Number("commitEnter", "进入水位"), Number("commitExit", "解除水位"), Integer("commitSeconds", "水位持续时长"),
             Integer("cooldown", "规则冷却"), Number("coreEnter", "单核水位"), Number("coreAverage", "整机水位"), Integer("coreSeconds", "单核持续时长"));
         value.TrimPressurePercent = Number("trimPressure", "整理压力门槛");
@@ -230,6 +233,9 @@ internal sealed class SettingsWindow : Window
             if (value.AutomaticActions && MessageBox.Show(this,
                 "启用自动处置后，新版可对显式白名单执行进程结束或服务重启。请核对高级页的路径、阈值与频次。是否保存？",
                 "确认自动处置", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
+            if (value.CommitLimitsEnabled && value.CommitLimits.Count > 0 && MessageBox.Show(this,
+                "启用提交内存硬限后，名单内进程的超额申请可能失败。请复核高级页的完整路径、启用水位和上限。是否保存？",
+                "确认提交内存硬限", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
             store.Save(value, CheckUnchanged);
             MessageBox.Show(this, "设置已保存；从托盘重启新版后生效。", "烛龙新版"); Close();
         }
@@ -263,7 +269,8 @@ internal sealed class SettingsWindow : Window
             Alerts = new AlertPolicy(88, 75, 120, 900, 96, 65, 180),
             WatchProcesses = [new("example.exe", 22, 120, 3, @"D:\工具\launcher")],
             TrimProcesses = [new("example.exe", 3, 600, 2, @"D:\工具\launcher")],
-            RestartServiceRules = [new("ExampleService", ["example.exe"], 2)]
+            RestartServiceRules = [new("ExampleService", ["example.exe"], 2)],
+            CommitLimitsEnabled = true, CommitLimits = [new("example.exe", @"D:\工具\example.exe", 8, 16)]
         };
         var roundTrip = Parse(Serialize(original));
         Check(roundTrip.SampleSeconds == 45 && roundTrip.RetentionDays == 60, "基础数值未保留");
@@ -274,6 +281,20 @@ internal sealed class SettingsWindow : Window
         Check(roundTrip.WatchProcesses[0].MaxCommitGb == 22 && roundTrip.WatchProcesses[0].PathContains == @"D:\工具\launcher", "高级路径策略丢失");
         Check(roundTrip.TrimProcesses[0].MinWorkingSetGb == 3 && roundTrip.TrimProcesses[0].MinAgeSeconds == 600, "整理独立策略丢失");
         Check(roundTrip.RestartServiceRules[0].TriggerProcesses.Single() == "example.exe", "服务触发策略丢失");
+        Check(roundTrip.CommitLimitsEnabled && roundTrip.CommitLimits.Single() == original.CommitLimits.Single() &&
+            !Parse("{}").CommitLimitsEnabled && Parse("{}").CommitLimits.Count == 0, "提交硬限配置应往返且兼容旧配置");
+        foreach (var invalidLimit in new CommitLimitPolicy[] {
+            new("example.exe", "relative/example.exe", 8, 16),
+            new("example.exe", @"D:\工具\another.exe", 8, 16),
+            new("example.exe", @"D:\工具\example.exe", 16, 16),
+            new("MuMuNxDevice.exe", @"D:\工具\MuMuNxDevice.exe", 8, 16),
+            new("MsMpEng.exe", @"D:\工具\MsMpEng.exe", 8, 16) })
+        {
+            var rejected = false;
+            try { SettingsStore.Validate(new RuntimeSettings { CommitLimits = [invalidLimit] }); }
+            catch (ArgumentException) { rejected = true; }
+            Check(rejected, "无完整身份、阈值无效或特殊受保护的进程不得配置通用提交硬限");
+        }
         roundTrip.SampleSeconds = 60;
         var edited = Parse(Serialize(roundTrip));
         Check(edited.SampleSeconds == 60 && edited.WatchProcesses[0].PathContains == @"D:\工具\launcher", "修改基础数值不应覆盖高级策略");
