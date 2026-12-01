@@ -684,7 +684,13 @@ internal sealed class ResourceDockWindow : Window
         var temperature = sample?.Metrics?.GetValueOrDefault("cpu_temp_c");
         cpuTemperature.Text = temperature is { State: "ok", Value: { } degrees } && double.IsFinite(degrees)
             ? $"{degrees:0.#}°C" : "—";
-        cpuTemperature.ToolTip = temperature?.Label ?? "处理器温度";
+        cpuTemperature.ToolTip = temperature?.State switch
+        {
+            null or "not_sampled" => "等待首次 CPU 温度采样。",
+            "unavailable" => "未读到 CPU 温度。请确认 Core Temp 在当前会话运行且已启用共享内存。",
+            "stale" => "上次 CPU 温度已过期，等待新的传感器读数。",
+            _ => temperature?.Label ?? "处理器温度"
+        };
         commit.Text = Percent(sample?.CommitPercent);
     }
 
@@ -855,7 +861,12 @@ internal sealed class ResourceDockWindow : Window
             check(dock.cpuTemperature.Text == "58°C" && Equals(dock.cpuTemperature.ToolTip, "CPU 测温"), "挂件应显示采样到的 CPU 温度及来源");
             thermal.Metrics!["cpu_temp_c"] = new("cpu_temp_c", 58, "°C", State: "stale");
             dock.ApplySample(thermal);
-            check(dock.cpuTemperature.Text == "—", "挂件应显示过期的温度为未知");
+            check(dock.cpuTemperature.Text == "—" && dock.cpuTemperature.ToolTip?.ToString()?.Contains("过期") == true,
+                "过期温度应显示未知并说明原因");
+            thermal.Metrics["cpu_temp_c"] = new("cpu_temp_c", null, "°C", State: "unavailable");
+            dock.ApplySample(thermal);
+            check(dock.cpuTemperature.Text == "—" && dock.cpuTemperature.ToolTip?.ToString()?.Contains("共享内存") == true,
+                "缺少温度来源时应提示可核对的采集端");
             dock.ApplyNetwork(null);
             check(dock.download.Text == "—" && dock.upload.Text == "—" && dock.downloadUnit.Text == "" &&
                 dock.uploadUnit.Text == "", "网速未知时应移除旧单位");

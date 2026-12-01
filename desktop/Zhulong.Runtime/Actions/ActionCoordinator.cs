@@ -143,9 +143,9 @@ public sealed partial class ActionCoordinator : IAsyncDisposable
     internal async Task<(int CandidateCount, IReadOnlyList<ActionResult> Results)> TrimBackgroundAsync(
         IReadOnlyList<ProcessRow> idleRows, Func<ProcessIdentity, bool> stillIdle, CancellationToken cancellationToken)
     {
-        var candidates = ManualTrimCandidates.Scan(idleRows, processes, cancellationToken);
-        return await TrimBackgroundAsync(candidates, candidate => ManualTrimCandidates.IsStillBackground(candidate) &&
-            stillIdle(candidate), cancellationToken).ConfigureAwait(false);
+        var candidates = ManualTrimCandidates.Scan(idleRows, processes, stillIdle, TrimPolicyFor, cancellationToken);
+        return await TrimBackgroundAsync(candidates, candidate => ManualTrimCandidates.IsStillBackground(candidate, stillIdle, TrimPolicyFor(candidate.Name)),
+            cancellationToken).ConfigureAwait(false);
     }
 
     internal async Task<(int CandidateCount, IReadOnlyList<ActionResult> Results)> TrimBackgroundAsync(

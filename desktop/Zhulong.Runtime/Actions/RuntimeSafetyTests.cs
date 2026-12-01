@@ -462,6 +462,31 @@ public static partial class RuntimeSafetyTests
         Temperature(3, 18);
         check(CoreTempSensor.Decode(buffer) == 90, "华氏 TjMax 要转为绝对摄氏温度，零温差有效，每颗 CPU 使用自己的 TjMax");
 
+        // 自测在会话内建立两组随机映射，普通用户无需全局映射创建权限。
+        var sessionName = "ZhulongTemp-" + Guid.NewGuid().ToString("N");
+        var globalName = sessionName + "-second";
+        System.IO.MemoryMappedFiles.MemoryMappedFile Publish(string name, float temperature)
+        {
+            var payload = new byte[2686];
+            BinaryPrimitives.WriteUInt32LittleEndian(payload.AsSpan(1536), 1);
+            BinaryPrimitives.WriteUInt32LittleEndian(payload.AsSpan(1540), 1);
+            BinaryPrimitives.WriteSingleLittleEndian(payload.AsSpan(1544), temperature);
+            var map = System.IO.MemoryMappedFiles.MemoryMappedFile.CreateNew(name, payload.Length);
+            using var writer = map.CreateViewAccessor();
+            writer.WriteArray(0, payload, 0, payload.Length);
+            return map;
+        }
+        check(CoreTempSensor.Read(sessionName, globalName) is null, "发布者缺席时不输出温度");
+        using var globalOld = Publish(globalName, 50);
+        check(CoreTempSensor.Read(sessionName, globalName) == 50, "可单独读取系统范围的旧温度布局");
+        using var globalEx = Publish(globalName + "Ex", 55);
+        check(CoreTempSensor.Read(sessionName, globalName) == 55, "同范围扩展映射优先");
+        using var sessionOld = Publish(sessionName, 60);
+        using (var invalid = Publish(sessionName + "Ex", float.NaN))
+            check(CoreTempSensor.Read(sessionName, globalName) == 60, "会话扩展温度损坏时回退至会话旧映射");
+        using var sessionEx = Publish(sessionName + "Ex", 65);
+        check(CoreTempSensor.Read(sessionName, globalName) == 65, "会话扩展映射优先于所有回退来源");
+
         using var slowMetrics = new SlowMetrics(new());
         check(slowMetrics.Snapshot(now)[CoreTempSensor.MetricName] is { Value: null, Unit: "°C", State: "not_sampled" },
             "慢采集没有提供 CPU 温度前应返回未知");
@@ -512,9 +537,9 @@ public static partial class RuntimeSafetyTests
         var processes = new FakeProcesses(candidate);
         await using (var coordinator = new ActionCoordinator(settings, processes, utcNow: () => now))
         {
-            var scoped = new[] { candidate with { ProtectionReason = "foreground" }, candidate with { WorkingSetGb = .4 } };
+            var scoped = new[] { candidate with { ProtectionReason = "foreground" }, candidate with { WorkingSetGb = .1 } };
             check((await coordinator.TrimBackgroundAsync(scoped, _ => true, CancellationToken.None)).CandidateCount == 0 &&
-                processes.Trims == 0, "后台批量整理应剔除已保护进程及不足500MiB工作集");
+                processes.Trims == 0, "后台批量整理应剔除已保护进程及不足128MiB工作集");
             var changed = await coordinator.TrimBackgroundAsync([candidate], _ => false, CancellationToken.None);
             check(changed.Results is [{ Status: "blocked:background_unconfirmed" }] && processes.Trims == 0,
                 "后台批量整理在实际动作入口拒绝新活跃或身份不明进程");

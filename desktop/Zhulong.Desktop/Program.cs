@@ -417,8 +417,9 @@ internal static class Program
         }
         if (degraded) return "整理未完整完成";
         if (results.Any(item => item.Status == "degraded:frequency_cap")) return "刚整理过\n请稍后再试";
-        if (!report.HasRecentSamples) return "无整理项\n等待活动采样";
-        if (results.Count == 0) return "无整理项\n暂无合格后台";
+        if (!report.HasRecentSamples) return "等待两轮\n活动采样";
+        if (results.Count == 0) return report.IdleProcessCount == 0
+            ? "无整理项\n暂无低活动大户" : "无整理项\n后台复核未通过";
         if (results.All(item => item.Status == "skipped:process_gone")) return "无整理项\n候选进程已退出";
         if (results.All(item => item.Status is "skipped:process_gone" or "skipped:ws_below_threshold"))
             return "无整理项\n未达内存门槛";

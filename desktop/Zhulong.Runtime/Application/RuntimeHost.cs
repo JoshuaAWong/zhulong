@@ -11,7 +11,7 @@ using Zhulong.Runtime.Storage;
 namespace Zhulong.Runtime.Application;
 
 public sealed record ManualTrimReport(IReadOnlyList<ActionResult> Results, long? AvailableDeltaBytes,
-    int CandidateCount, long? CommitDeltaBytes = null, bool HasRecentSamples = true);
+    int CandidateCount, long? CommitDeltaBytes = null, bool HasRecentSamples = true, int IdleProcessCount = 0);
 
 // 唯一后台属主：独立节拍，无重叠；UI只读快照，慢IO不阻塞快采样。
 public sealed class RuntimeHost : IDisposable
@@ -374,11 +374,13 @@ public sealed class RuntimeHost : IDisposable
         var attempted = results.Any(item => item.Status == "trimmed" || item.PrivateWorkingSetReductionBytes.HasValue);
         (long? AvailableBytes, long? CommitBytes) after = attempted ? NativeCounters.ReadTrimMemoryCounters() : (null, null);
         var report = new ManualTrimReport(results, after.AvailableBytes - before.AvailableBytes, candidates,
-            after.CommitBytes - before.CommitBytes, sample.HasRecentSamples);
+            after.CommitBytes - before.CommitBytes, sample.HasRecentSamples, sample.Rows.Count);
         var measured = results.Where(item => item.PrivateWorkingSetReductionBytes.HasValue).ToArray();
         var incomplete = results.Any(item => item.Status.StartsWith("degraded:", StringComparison.Ordinal) && item.Status != "degraded:frequency_cap");
         var checkedCount = results.Count(item => item.Status != "cancelled");
-        var detail = sample.HasRecentSamples ? $"候选 {candidates} 项，复核 {checkedCount} 项。" : "等待活动采样。";
+        var detail = sample.HasRecentSamples
+            ? $"已存活五分钟、达到 {ManualTrimCandidates.MinimumWorkingSetMiB} MiB 且连续两段低活动 {sample.Rows.Count} 项，符合后台身份和策略 {candidates} 项，复核 {checkedCount} 项。"
+            : "等待连续两段有效活动采样。";
         if (measured.Length > 0)
             detail += $"已测 {measured.Length} 项的专用工作集合计减少 {measured.Sum(item => item.PrivateWorkingSetReductionBytes!.Value) / NativeCounters.Mb:F1} MiB。";
         detail += "同期整机可用物理内存 " + FormatDelta(report.AvailableDeltaBytes) +
@@ -395,8 +397,7 @@ public sealed class RuntimeHost : IDisposable
 
         bool StillIdle(ProcessIdentity process)
         {
-            var current = monitor.ManualTrimIdleSnapshot;
-            return current.HasRecentSamples && current.Rows.Any(row => row.Pid == process.Pid && row.CreatedTicks == process.CreatedTicks);
+            return monitor.ManualTrimIdleSnapshot.IsIdle(process);
         }
 
         static string FormatDelta(long? bytes) => bytes is { } change

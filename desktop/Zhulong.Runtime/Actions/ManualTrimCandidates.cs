@@ -10,7 +10,14 @@ namespace Zhulong.Runtime.Actions;
 // 与进程排行共用原有采样，只保存两段空闲判断和当前候选快照。
 internal sealed class ManualTrimActivity(int sampleSeconds)
 {
-    record Snapshot(long Stamp, bool Ready, IReadOnlyList<ProcessRow> Rows);
+    internal sealed record Snapshot(long Stamp, bool HasRecentSamples, IReadOnlyList<ProcessRow> Rows,
+        IReadOnlyDictionary<int, long> Previous, IReadOnlyDictionary<int, long> Current)
+    {
+        internal bool IsIdle(ProcessIdentity process) => HasRecentSamples &&
+            Previous.TryGetValue(process.Pid, out var earlier) && earlier == process.CreatedTicks &&
+            Current.TryGetValue(process.Pid, out var latest) && latest == process.CreatedTicks;
+    }
+    static readonly Snapshot Empty = new(0, false, [], new Dictionary<int, long>(), new Dictionary<int, long>());
     Dictionary<int, long> previousIdle = [];
     long previousStamp;
     bool previousHasRates;
@@ -44,24 +51,26 @@ internal sealed class ManualTrimActivity(int sampleSeconds)
                 candidates.Add(row);
         }
         var ready = consecutive && previousHasRates && hasRates;
+        var snapshot = new Snapshot(stamp, ready, candidates.ToArray(), previousIdle, idle);
         previousIdle = idle;
         previousStamp = stamp;
         previousHasRates = hasRates;
-        Volatile.Write(ref current, new(stamp, ready, candidates.ToArray()));
+        Volatile.Write(ref current, snapshot);
     }
 
-    internal (bool HasRecentSamples, IReadOnlyList<ProcessRow> Rows) Read(long stamp)
+    internal Snapshot Read(long stamp)
     {
         var value = Volatile.Read(ref current);
-        if (value is not { Ready: true }) return (false, []);
+        if (value is not { HasRecentSamples: true }) return Empty;
         var age = Stopwatch.GetElapsedTime(value.Stamp, stamp).TotalSeconds;
-        return age >= 0 && age <= sampleSeconds * 2 ? (true, value.Rows) : (false, []);
+        return age >= 0 && age <= sampleSeconds * 2 ? value : Empty;
     }
 }
 
 internal static class ManualTrimCandidates
 {
-    internal const double MinimumWorkingSetGb = 500d / 1024;
+    internal const int MinimumWorkingSetMiB = 128;
+    internal const double MinimumWorkingSetGb = MinimumWorkingSetMiB / 1024d;
     internal const int MinimumAgeSeconds = 300;
     static readonly string WindowsFolder = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
     static readonly string[] BackgroundRoles =
@@ -70,7 +79,7 @@ internal static class ManualTrimCandidates
     [
         "game", "steam", "battle.net", "riot", "battlEye", "anticheat", "vanguard", "ubisoft",
         "epicgames", "xbox", "gog galaxy", "eadesktop", "originclient", "minecraft", "roblox",
-        "mihoyo", "hoyoplay", "honkai", "genshin", "zenless", "hyphelper",
+        "mihoyo", "hoyoplay", "honkai", "genshin", "zenless", "hyphelper", "yysls",
         "emulator", "mumu", "bluestack", "ldplayer", "dnplayer", "nox", "gameloop", "leidian",
         "qemu", "virtualbox", "vbox", "vmware", "vmmem", "vmwp", "wsl", "retroarch",
         "ryujinx", "rpcs3", "pcsx2", "dolphin", "yuzu",
@@ -79,14 +88,28 @@ internal static class ManualTrimCandidates
         "crowdstrike", "sentinelone", "carbonblack", "trend micro", "火绒", "杀毒", "安全",
         "模拟器", "游戏"
     ];
+    // 浏览器或实时任务即使 CPU 和文件 I/O 很低，也可能正在播放、共享屏幕或传输。
+    // 这些词只匹配进程名和版本信息，避免把用户下载目录下的普通程序一律排除。
+    static readonly string[] InteractiveRoles =
+    [
+        "chrome", "msedge", "firefox", "chromium", "browser", "brave", "opera.exe", "vivaldi",
+        "obs-studio", "obs64", "screenrec", "bandicam", "录屏", "tencentmeeting", "wemeet", "zoom",
+        "msteams", "ms-teams", "discord", "wechat", "weixin", "qq.exe", "feishu", "会议", "anydesk", "teamviewer",
+        "sunlogin", "todesk", "parsec", "player", "spotify", "music", "vlc", "播放器", "音乐",
+        "download", "thunder", "torrent", "motrix", "aria2", "下载"
+    ];
     static readonly HashSet<string> GenericRuntimes = new(StringComparer.OrdinalIgnoreCase)
     {
         "cmd", "conhost", "openconsole", "powershell", "pwsh", "rundll32", "wscript", "cscript",
         "java", "javaw", "dotnet", "node", "electron", "bun", "deno", "ruby", "perl", "php", "mono"
     };
+    static readonly HashSet<string> LatencySensitive = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "tdxw", "tdxw64", "codex-computer-use", "git", "git-remote-http", "git-remote-https"
+    };
 
     internal static ProcessIdentity[] Scan(IReadOnlyList<ProcessRow> idleRows, IProcessBoundary boundary,
-        CancellationToken stop = default)
+        Func<ProcessIdentity, bool> stillIdle, Func<string, TrimPolicy?> policyFor, CancellationToken stop = default)
     {
         if (idleRows.Count == 0 || DesktopProcesses.Capture(boundary) is not { } desktop) return [];
         var candidates = new List<ProcessIdentity>();
@@ -94,24 +117,29 @@ internal static class ManualTrimCandidates
         {
             stop.ThrowIfCancellationRequested();
             if (desktop.Lookup(row.Pid) is { } current && current.CreatedTicks == row.CreatedTicks &&
-                desktop.Eligible(current))
+                desktop.Eligible(current, stillIdle, policyFor(current.Name)))
                 candidates.Add(current);
         }
         return candidates.OrderByDescending(process => process.WorkingSetGb).ThenBy(process => process.Pid).ToArray();
     }
 
-    internal static bool IsStillBackground(ProcessIdentity candidate)
+    internal static bool IsStillBackground(ProcessIdentity candidate, Func<ProcessIdentity, bool> stillIdle, TrimPolicy? policy)
     {
         var desktop = DesktopProcesses.Capture(new NativeProcessBoundary());
         return desktop?.Lookup(candidate.Pid) is { } current && current.CreatedTicks == candidate.CreatedTicks &&
             string.Equals(current.ExecutablePath, candidate.ExecutablePath, StringComparison.OrdinalIgnoreCase) &&
-            desktop.Eligible(current);
+            desktop.Eligible(current, stillIdle, policy);
     }
+
+    internal static bool HasExactPolicy(ProcessIdentity process, TrimPolicy? policy) =>
+        policy?.PathContains is { Length: > 0 } path && Path.IsPathFullyQualified(path) &&
+        string.Equals(SafetyPolicy.Normalize(policy.Name), SafetyPolicy.Normalize(process.Name), StringComparison.Ordinal) &&
+        string.Equals(path, process.ExecutablePath, StringComparison.OrdinalIgnoreCase);
 
     internal static bool HasBackgroundRole(string name, string? description)
     {
         var normalized = SafetyPolicy.Normalize(name);
-        if (GenericRuntimes.Contains(normalized) || Sensitive(normalized)) return false;
+        if (BlockedRole(name)) return false;
         if (BackgroundRoles.Any(role => normalized.EndsWith(role, StringComparison.OrdinalIgnoreCase))) return true;
         if (string.IsNullOrWhiteSpace(description)) return false;
         var words = description.Split([' ', '-', '/', '\\', '(', ')', ':'], StringSplitOptions.RemoveEmptyEntries);
@@ -122,6 +150,9 @@ internal static class ManualTrimCandidates
     static bool Sensitive(string value) =>
         SensitiveMarkers.Any(marker => value.Contains(marker, StringComparison.OrdinalIgnoreCase));
 
+    static bool SensitiveRole(string value) => Sensitive(value) ||
+        InteractiveRoles.Any(marker => value.Contains(marker, StringComparison.OrdinalIgnoreCase));
+
     static bool LocalPath(string? path) => path is { Length: > 3 } &&
         char.IsAsciiLetter(path[0]) && path[1] == ':' && path[2] == '\\';
 
@@ -129,16 +160,18 @@ internal static class ManualTrimCandidates
         path.StartsWith(directory.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase);
 
     static bool BlockedRole(string name) =>
-        SafetyPolicy.NameBlocked(name) || GenericRuntimes.Contains(SafetyPolicy.Normalize(name)) || Sensitive(name);
+        SafetyPolicy.NameBlocked(name) || GenericRuntimes.Contains(SafetyPolicy.Normalize(name)) ||
+        LatencySensitive.Contains(SafetyPolicy.Normalize(name)) || SensitiveRole(name);
 
     record ProcessNode(int Pid, int Parent, string Name);
 
     sealed class DesktopProcesses(IProcessBoundary boundary, Dictionary<int, ProcessNode> nodes,
-        HashSet<int> windows, int shell, uint session, string userSid)
+        HashSet<int> openWindows, HashSet<int> minimizedWindows, int shell, uint session, string userSid)
     {
         readonly Dictionary<int, ProcessIdentity?> identities = [];
         readonly ILookup<int, ProcessNode> children = nodes.Values.ToLookup(node => node.Parent);
         string[]? protectedDirectories;
+        ILookup<string, int>? openByName;
 
         internal static DesktopProcesses? Capture(IProcessBoundary boundary)
         {
@@ -149,19 +182,20 @@ internal static class ManualTrimCandidates
             if (shellWindow == IntPtr.Zero ||
                 GetWindowThreadProcessId(shellWindow, out var shell) == 0 || shell <= 0) return null;
             if (ReadProcessGraph() is not { } graph || !graph.ContainsKey(shell)) return null;
-            var windows = new HashSet<int>();
+            var openWindows = new HashSet<int>();
+            var minimizedWindows = new HashSet<int>();
             if (!EnumWindows((window, _) =>
             {
-                if ((IsWindowVisible(window) || IsIconic(window)) &&
+                if (IsWindowVisible(window) &&
                     GetWindowThreadProcessId(window, out var pid) != 0 && pid > 0)
-                    windows.Add(pid);
+                    (IsIconic(window) ? minimizedWindows : openWindows).Add(pid);
                 return true;
             }, IntPtr.Zero)) return null;
             var foreground = GetForegroundWindow();
             if (foreground == IntPtr.Zero || GetWindowThreadProcessId(foreground, out var foregroundPid) == 0 || foregroundPid <= 0)
                 return null;
-            windows.Add(foregroundPid);
-            return new(boundary, graph, windows, shell, session, sid);
+            openWindows.Add(foregroundPid);
+            return new(boundary, graph, openWindows, minimizedWindows, shell, session, sid);
         }
 
         internal ProcessIdentity? Lookup(int pid)
@@ -184,20 +218,23 @@ internal static class ManualTrimCandidates
             return value;
         }
 
-        internal bool Eligible(ProcessIdentity candidate)
+        internal bool Eligible(ProcessIdentity candidate, Func<ProcessIdentity, bool> stillIdle, TrimPolicy? policy)
         {
             var name = candidate.Name;
             if (!double.IsFinite(candidate.WorkingSetGb) || candidate.WorkingSetGb < MinimumWorkingSetGb ||
                 candidate.CreatedTicks <= 0 ||
                 DateTime.UtcNow.Ticks - candidate.CreatedTicks < TimeSpan.FromSeconds(MinimumAgeSeconds).Ticks ||
                 SafetyPolicy.ProcessBlocked(candidate, boundary.CurrentPid) is not null ||
-                BlockedRole(name) || windows.Contains(candidate.Pid) || children.Contains(candidate.Pid))
+                BlockedRole(name) || openWindows.Contains(candidate.Pid))
                 return false;
             var path = candidate.ExecutablePath!;
-            if (!AllowedUserPath(path) || !RoleMetadata(candidate)) return false;
-            if (FindApplicationRoot(candidate) is not { } root || HasProtectedFamily(root)) return false;
+            var configured = HasExactPolicy(candidate, policy);
+            if (!AllowedUserPath(path) || FindApplicationRoot(candidate, configured, out var minimized) is not { } root ||
+                (!minimized && !configured && children.Contains(candidate.Pid)) || !RoleMetadata(candidate, minimized || configured) ||
+                HasProtectedFamily(root, minimized, stillIdle)) return false;
+            if (minimized || configured) return true;
             protectedDirectories ??= nodes.Values
-                .Where(node => windows.Contains(node.Pid) || Sensitive(node.Name))
+                .Where(node => openWindows.Contains(node.Pid) || minimizedWindows.Contains(node.Pid) || SensitiveRole(node.Name))
                 .Select(node => Lookup(node.Pid)?.ExecutablePath)
                 .Where(executable => executable is not null && !Under(executable, WindowsFolder))
                 .Select(executable => Path.GetDirectoryName(executable)!)
@@ -207,30 +244,35 @@ internal static class ManualTrimCandidates
 
         static bool AllowedUserPath(string path) => !Under(path, WindowsFolder) && !Sensitive(path);
 
-        static bool RoleMetadata(ProcessIdentity process)
+        static bool RoleMetadata(ProcessIdentity process, bool confirmedRole)
         {
             try
             {
                 var metadata = FileVersionInfo.GetVersionInfo(process.ExecutablePath!);
-                return !Sensitive(metadata.ProductName ?? "") && !Sensitive(metadata.CompanyName ?? "") &&
-                    !Sensitive(metadata.FileDescription ?? "") && !Sensitive(metadata.OriginalFilename ?? "") &&
-                    HasBackgroundRole(process.Name, metadata.FileDescription);
+                return !SensitiveRole(metadata.ProductName ?? "") && !SensitiveRole(metadata.CompanyName ?? "") &&
+                    !SensitiveRole(metadata.FileDescription ?? "") && !SensitiveRole(metadata.OriginalFilename ?? "") &&
+                    (confirmedRole || HasBackgroundRole(process.Name, metadata.FileDescription));
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or Win32Exception)
             { return false; }
         }
 
-        int? FindApplicationRoot(ProcessIdentity process)
+        int? FindApplicationRoot(ProcessIdentity process, bool configured, out bool minimized)
         {
-            // 父进程必须仍存在且创建时间更早。Shell 用实际窗口 PID 和系统路径确认。
+            // 普通应用由可验证的最小化窗口确认用途，可由已退出的启动器创建。
+            // 无窗口助手需要指定的完整路径或可追溯到 Shell；无法读取仍存活的父进程时跳过。
+            minimized = false;
             var visited = new HashSet<int>();
-            while (visited.Add(process.Pid) && nodes.TryGetValue(process.Pid, out var node) &&
-                Lookup(node.Parent) is { } parent && parent.CreatedTicks <= process.CreatedTicks)
+            while (visited.Add(process.Pid) && nodes.TryGetValue(process.Pid, out var node))
             {
+                minimized |= minimizedWindows.Contains(process.Pid);
+                if (!nodes.ContainsKey(node.Parent)) return minimized || configured ? process.Pid : null;
+                if (Lookup(node.Parent) is not { } parent) return null;
+                if (parent.CreatedTicks > process.CreatedTicks) return minimized || configured ? process.Pid : null;
                 if (parent.Pid == shell)
                     return string.Equals(parent.ExecutablePath, Path.Combine(WindowsFolder, "explorer.exe"),
                         StringComparison.OrdinalIgnoreCase) ? process.Pid : null;
-                if (windows.Contains(parent.Pid) || BlockedRole(parent.Name) ||
+                if (openWindows.Contains(parent.Pid) || BlockedRole(parent.Name) ||
                     SafetyPolicy.ProcessBlocked(parent, boundary.CurrentPid) is not null ||
                     !AllowedUserPath(parent.ExecutablePath!))
                     return null;
@@ -239,16 +281,18 @@ internal static class ManualTrimCandidates
             return null;
         }
 
-        bool HasProtectedFamily(int root)
+        bool HasProtectedFamily(int root, bool minimized, Func<ProcessIdentity, bool> stillIdle)
         {
             var pending = new Stack<int>();
             var visited = new HashSet<int>();
             pending.Push(root);
             while (pending.TryPop(out var pid))
             {
-                if (!visited.Add(pid) || windows.Contains(pid) || Lookup(pid) is not { } member ||
+                if (!visited.Add(pid) || openWindows.Contains(pid) || (!minimized && minimizedWindows.Contains(pid)) ||
+                    Lookup(pid) is not { } member ||
                     BlockedRole(member.Name) || SafetyPolicy.ProcessBlocked(member, boundary.CurrentPid) is not null ||
-                    !AllowedUserPath(member.ExecutablePath!))
+                    !AllowedUserPath(member.ExecutablePath!) || !stillIdle(member) ||
+                    HasOpenCopy(member))
                     return true;
                 foreach (var child in children[pid])
                 {
@@ -257,6 +301,18 @@ internal static class ManualTrimCandidates
                     pending.Push(child.Pid);
                 }
             }
+            return false;
+        }
+
+        bool HasOpenCopy(ProcessIdentity member)
+        {
+            // 同一程序可以有两个独立根进程。任一可见副本仍在用时保护全家族。
+            openByName ??= openWindows.Where(nodes.ContainsKey).ToLookup(pid => nodes[pid].Name,
+                StringComparer.OrdinalIgnoreCase);
+            foreach (var pid in openByName[member.Name])
+                if (Lookup(pid) is not { } visible ||
+                    string.Equals(visible.ExecutablePath, member.ExecutablePath, StringComparison.OrdinalIgnoreCase))
+                    return true;
             return false;
         }
     }

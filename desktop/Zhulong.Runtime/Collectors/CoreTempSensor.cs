@@ -13,11 +13,17 @@ internal static class CoreTempSensor
         DeltaToTjMax = Fahrenheit + 1;
     internal const int ReadingSize = DeltaToTjMax + 1;
 
-    internal static double? Read()
+    internal static double? Read() => Read("CoreTempMappingObject", @"Global\CoreTempMappingObject");
+
+    // 新旧映射使用相同的温度前缀。同一会话的发布者优先于系统范围发布者。
+    internal static double? Read(string session, string global) =>
+        ReadMapping(session + "Ex") ?? ReadMapping(session) ?? ReadMapping(global + "Ex") ?? ReadMapping(global);
+
+    static double? ReadMapping(string name)
     {
         try
         {
-            using var mapping = MemoryMappedFile.OpenExisting("CoreTempMappingObjectEx", MemoryMappedFileRights.Read);
+            using var mapping = MemoryMappedFile.OpenExisting(name, MemoryMappedFileRights.Read);
             using var view = mapping.CreateViewAccessor(0, ReadingSize, MemoryMappedFileAccess.Read);
             var bytes = new byte[ReadingSize];
             return view.ReadArray(0, bytes, 0, bytes.Length) == bytes.Length ? Decode(bytes) : null;

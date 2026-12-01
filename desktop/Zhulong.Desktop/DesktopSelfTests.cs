@@ -49,8 +49,9 @@ internal static class DesktopSelfTests
                 Program.FormatMemoryAcceleration(new([trim with { PrivateWorkingSetReductionBytes = 0 }], 0, 1), true)
                 == "工作集\n↓0M\n可用0M",
                 "整理结果分别展示工作集减少量和有符号的整机可用内存变化");
-            Check(Program.FormatMemoryAcceleration(new([], null, 0), true) == "无整理项\n暂无合格后台" &&
-                Program.FormatMemoryAcceleration(new([], null, 0, HasRecentSamples: false), true) == "无整理项\n等待活动采样" &&
+            Check(Program.FormatMemoryAcceleration(new([], null, 0), true) == "无整理项\n暂无低活动大户" &&
+                Program.FormatMemoryAcceleration(new([], null, 0, IdleProcessCount: 2), true) == "无整理项\n后台复核未通过" &&
+                Program.FormatMemoryAcceleration(new([], null, 0, HasRecentSamples: false), true) == "等待两轮\n活动采样" &&
                 Program.FormatMemoryAcceleration(new([trim], null, 1), true) == "工作集\n不可测\n可用未知",
                 "区分没有候选、等待采样、读数未知和实际测得的零下降");
             var missing = trim with { Status = "skipped:process_gone" };

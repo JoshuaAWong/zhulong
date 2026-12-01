@@ -25,7 +25,7 @@ public sealed class SystemMonitor : IDisposable
         commitGrowth = new CommitGrowthTracker(this.settings.SampleSeconds);
         manualTrimActivity = new ManualTrimActivity(this.settings.SampleSeconds);
     }
-    internal (bool HasRecentSamples, IReadOnlyList<ProcessRow> Rows) ManualTrimIdleSnapshot =>
+    internal ManualTrimActivity.Snapshot ManualTrimIdleSnapshot =>
         manualTrimActivity.Read(Stopwatch.GetTimestamp());
     public Task CollectSlowAsync(CancellationToken cancellationToken) => slow.CollectAsync(cancellationToken);
     internal uint ReadableDisks => slow.ReadableDisks;
