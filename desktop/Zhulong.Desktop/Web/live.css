@@ -75,6 +75,12 @@ html[data-live] .chart-toolbar .range-switch { margin-left:auto; }
 .live-runtime-health[data-state="error"] { color:var(--accent); }
 .live-runtime-failures { margin:5px 30px 10px; padding-left:18px; max-height:120px; overflow:auto; color:var(--accent); font-size:12px; line-height:1.8; overflow-wrap:anywhere; }
 .live-actions { margin:20px 0; }
+#stallMarker:not([hidden]) { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+#commitLimitDetails { margin:12px 0; }
+#commitLimitDetails summary { cursor:pointer; font-weight:600; }
+#commitLimitDetails .table-wrap { overflow-x:auto; }
+#commitLimitDetails table { width:100%; margin-top:8px; text-align:left; }
+#commitLimitDetails :is(th,td) { padding:5px 8px; white-space:nowrap; }
 .live-actions h3 { margin:0 0 10px; font-size:14px; font-weight:500; }
 .live-actions-list { display:grid; gap:12px; max-height:400px; overflow:auto; }
 .live-action-item { padding:12px 10px; border-bottom:1px solid color-mix(in srgb,currentColor 10%,transparent); }

@@ -24,6 +24,8 @@ internal sealed class SlowMetrics(RuntimeSettings settings) : IDisposable
     readonly Dictionary<int, DiskCounter> previousDisks = new();
     Task<Dictionary<string, MetricValue>>? diskTask;
     long? missingGpuAt;
+    uint readableDisks;
+    internal uint ReadableDisks => Volatile.Read(ref readableDisks);
 
     public Dictionary<string, MetricValue> Snapshot(DateTimeOffset now)
     {
@@ -176,6 +178,7 @@ internal sealed class SlowMetrics(RuntimeSettings settings) : IDisposable
         string? busiest = null;
         var available = false;
         var primed = false;
+        uint foundDisks = 0;
         short? hottest = null;
         string? hottestDrive = null;
         var hottestSampledAt = now;
@@ -197,6 +200,7 @@ internal sealed class SlowMetrics(RuntimeSettings settings) : IDisposable
                 }
             }
             if (counters is not { } current) { previousDisks.Remove(disk); continue; }
+            foundDisks |= 1u << disk;
             available = true;
             if (previousDisks.TryGetValue(disk, out var previous))
             {
@@ -211,6 +215,7 @@ internal sealed class SlowMetrics(RuntimeSettings settings) : IDisposable
             }
             previousDisks[disk] = new(current.BytesRead, current.BytesWritten, ticks);
         }
+        Volatile.Write(ref readableDisks, foundDisks);
         SystemMonitor.Put(update, now, "io_read_mb_s", primed ? read : null, "MB/s", busiest, primed ? "ok" : available ? "warming" : "unavailable");
         SystemMonitor.Put(update, now, "io_write_mb_s", primed ? write : null, "MB/s", busiest, primed ? "ok" : available ? "warming" : "unavailable");
         SystemMonitor.Put(update, hottestSampledAt, "disk_temp_c", hottest, "°C", hottestDrive);

@@ -97,6 +97,11 @@
     </section>
     <section id="events" class="page" hidden>
       <div class="page-title"><div><p class="overline">系统观察记录</p><h2>今日事件</h2><p>提醒与实际处置分别记录，已回落不代表执行过清理。</p></div><span class="seal-square">记</span></div>
+      <div id="stallMarker" hidden><button class="text-button" type="button">标记刚才卡顿</button><span role="status" class="fine-print"></span></div>
+      <details id="commitLimitDetails" hidden><summary>提交内存硬限与同程序合计</summary>
+        <div class="table-wrap"><table><thead><tr><th scope="col">目标</th><th scope="col">每进程硬限</th><th scope="col">覆盖状态</th><th scope="col">已挂限 / 匹配</th><th scope="col">合计提交</th><th scope="col">占用最大</th><th scope="col">增长最快</th></tr></thead><tbody></tbody></table></div>
+        <p class="fine-print" role="status"></p>
+      </details>
       <div class="event-toolbar"><h3>今日记录</h3><div class="segmented" role="group" aria-label="事件筛选"><button class="active" data-filter="all" aria-pressed="true">全部</button><button data-filter="warning" aria-pressed="false">需留意</button></div></div><div class="event-list" id="eventList" tabindex="0" role="region" aria-label="事件记录"></div>
     </section>
     <footer class="app-footer"><span><i class="dot"></i>观察版 <b>仅记录与提醒</b></span><span id="selectionStatus" role="status">当前关注：资源趋势</span><button class="text-button" id="replayMotion">重播切换动效</button></footer>

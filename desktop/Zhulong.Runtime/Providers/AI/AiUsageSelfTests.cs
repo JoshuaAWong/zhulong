@@ -129,6 +129,40 @@ public static class AiUsageSelfTests
             Check(missing.RootElement.GetProperty("report").ValueKind == JsonValueKind.Null, "来源缺失不能伪装成零用量");
         }
 
+        await using (var lazy = new AiUsageService(Path.Combine(test, "on-demand.db"), home))
+        {
+            await lazy.ScanAsync(CancellationToken.None);
+            var overview = JsonSerializer.SerializeToElement(await lazy.OverviewAsync(CancellationToken.None));
+            Check(overview.GetProperty("totals").GetProperty("total_tokens_exact").GetString() == "24",
+                "总览可独立得到已提交的精确累计");
+            using var before = JsonDocument.Parse(lazy.Query());
+            Check(before.RootElement.GetProperty("report").ValueKind == JsonValueKind.Null,
+                "后台记账和首页汇总均不得构建详细报表");
+            var concurrent = await Task.WhenAll(lazy.ReportAsync(), lazy.ReportAsync());
+            foreach (var details in concurrent)
+            {
+                using var actual = JsonDocument.Parse(details);
+                Check(actual.RootElement.GetProperty("report").GetProperty("totals").GetProperty("total_tokens").GetInt64() == 24,
+                    "并发首次打开账本须取得相同已提交明细");
+            }
+        }
+
+        var emptyHome = Path.Combine(test, "empty-source");
+        await using (var empty = new AiUsageService(Path.Combine(test, "empty-source.db"), emptyHome))
+        {
+            await empty.RefreshAsync();
+            var before = JsonSerializer.SerializeToElement(await empty.OverviewAsync(CancellationToken.None));
+            Check(before.GetProperty("totals").GetProperty("total_tokens").ValueKind == JsonValueKind.Null, "未见来源时首页用量应未知");
+            var emptySessionDirectory = Directory.CreateDirectory(Path.Combine(emptyHome, "sessions"));
+            File.WriteAllText(Path.Combine(emptySessionDirectory.FullName, "empty.jsonl"), "", new UTF8Encoding(false));
+            await empty.ScanAsync(CancellationToken.None);
+            var after = JsonSerializer.SerializeToElement(await empty.OverviewAsync(CancellationToken.None));
+            using var detail = JsonDocument.Parse(await empty.ReportAsync());
+            Check(after.GetProperty("totals").GetProperty("total_tokens").GetInt64() == 0 &&
+                detail.RootElement.GetProperty("report").GetProperty("source_count").GetInt64() == 1,
+                "空日志也会提交来源游标，应同时刷新总览和明细");
+        }
+
         var sourcePath = Path.Combine(test, "state.sqlite");
         using (var source = Open(sourcePath))
         using (var store = new UsageStore(Path.Combine(test, "snapshots.db")))

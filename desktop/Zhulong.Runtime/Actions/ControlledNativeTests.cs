@@ -17,6 +17,8 @@ public static partial class RuntimeSafetyTests
         var nonce = Guid.NewGuid().ToString("N");
         var start = new ProcessStartInfo(helper) { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Path.GetDirectoryName(helper)! };
         start.ArgumentList.Add(ready); start.ArgumentList.Add(nonce);
+        var cap = new CommitLimitMonitor(new RuntimeSettings { CommitLimitsEnabled = true,
+            CommitLimits = [new(Path.GetFileName(helper), helper, .000001, 1)] }, _ => { });
         using var child = Process.Start(start) ?? throw new InvalidOperationException("受控helper启动失败。");
         _ = child.SafeHandle;
         var assertions = 0;
@@ -35,6 +37,12 @@ public static partial class RuntimeSafetyTests
             Check(identity.Pid == child.Id && identity.Pid != Environment.ProcessId &&
                 string.Equals(identity.ExecutablePath, helper, StringComparison.OrdinalIgnoreCase), "目标必须是本轮启动的完整路径/PID。");
             Check(identity.ProtectionReason is null && !SafetyPolicy.NameBlocked(identity.Name), "受控helper不得命中任何保护信号。");
+            var candidate = CommitLimitProcesses.Read(new(StringComparer.OrdinalIgnoreCase) { Path.GetFileName(helper) },
+                (_, _) => null).Single(x => x.Pid == child.Id);
+            cap.Observe([candidate], 1, true, CommitLimitJob.TryApply);
+            Check(cap.Statuses.Single() is { State: "applied", ProcessCount: 1, AppliedCount: 1, TotalCommitGb: > 0 },
+                "同一受控PID的真实原生硬限挂载和面板统计应一致");
+            cap.ReleaseAll();
             var original = native.ReadLimits(identity);
             var settings = new RuntimeSettings
             {
@@ -71,6 +79,7 @@ public static partial class RuntimeSafetyTests
         }
         finally
         {
+            cap.ReleaseAll();
             // 固定Process句柄只清理自己创建的helper，绝不按名字批量终止。
             if (!child.HasExited) { child.Kill(entireProcessTree: true); await child.WaitForExitAsync().ConfigureAwait(false); }
         }

@@ -140,6 +140,11 @@ internal sealed class LocalPortal : IAsyncDisposable
                 {
                     if (api != "action" || string.IsNullOrWhiteSpace(metric))
                     { await ErrorAsync(context, id, "动作不在允许范围", 400).ConfigureAwait(false); return; }
+                    if (metric == DataHub.MarkStallAction)
+                    {
+                        await JsonAsync(response, new { id, result = host.MarkStall() }, deadline.Token).ConfigureAwait(false);
+                        return;
+                    }
                     deadline.CancelAfter(Timeout.InfiniteTimeSpan);
                     budget.CancelAfter(Timeout.InfiniteTimeSpan);
                     result = await confirmAction(metric).WaitAsync(budget.Token).ConfigureAwait(false);
@@ -266,6 +271,20 @@ internal sealed class LocalPortal : IAsyncDisposable
             }
             using (var wrong = await Post("health", "http://evil.invalid").ConfigureAwait(false)) Check(wrong.StatusCode == HttpStatusCode.Forbidden, "错误Origin应拒绝");
             using (var wrong = await Post("health", csrf: "wrong").ConfigureAwait(false)) Check(wrong.StatusCode == HttpStatusCode.Forbidden, "错误nonce应拒绝");
+            using (var card = await Post("usage", metric: "kimi-card").ConfigureAwait(false))
+            {
+                using var body = JsonDocument.Parse(await card.Content.ReadAsStringAsync().ConfigureAwait(false));
+                var result = body.RootElement.GetProperty("result");
+                var providers = result.GetProperty("provider_reports");
+                Check(providers.GetArrayLength() == 1 && providers[0].GetProperty("tool").GetString() == "kimi" &&
+                    !result.TryGetProperty("report", out _), "Kimi 小窗只需读取自己的已提交缓存");
+            }
+            using (var marker = await Post("action", endpoint: "api/action", metric: DataHub.MarkStallAction).ConfigureAwait(false))
+            {
+                using var body = JsonDocument.Parse(await marker.Content.ReadAsStringAsync().ConfigureAwait(false));
+                Check(marker.IsSuccessStatusCode && body.RootElement.GetProperty("result").ValueKind == JsonValueKind.String && callbacks == 0,
+                    "手动标记应通过既有动作通道返回状态且不调度进程处置");
+            }
             using (var wrong = await Post("config-write").ConfigureAwait(false))
             {
                 Check(wrong.StatusCode == HttpStatusCode.BadRequest, "未授权查询应拒绝");

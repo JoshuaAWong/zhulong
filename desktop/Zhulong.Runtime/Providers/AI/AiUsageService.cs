@@ -22,6 +22,7 @@ public sealed class AiUsageService : IAsyncDisposable, IDisposable
     string? completedStateSignature;
     bool metadataPending;
     string? cachedReport;
+    object? overview;
     bool reportDirty = true;
     string? error;
     string state = "not_observed";
@@ -53,9 +54,15 @@ public sealed class AiUsageService : IAsyncDisposable, IDisposable
 
     public async Task<string> RefreshAsync(CancellationToken cancellationToken = default)
     {
+        await ScanAsync(cancellationToken).ConfigureAwait(false);
+        return await ReportAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    internal async Task ScanAsync(CancellationToken cancellationToken)
+    {
         ObjectDisposedException.ThrowIf(disposed, this);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(stopped.Token, cancellationToken);
-        if (!await refreshing.WaitAsync(0, linked.Token).ConfigureAwait(false)) return Query();
+        if (!await refreshing.WaitAsync(0, linked.Token).ConfigureAwait(false)) return;
         Volatile.Write(ref scanning, 1);
         try
         {
@@ -70,7 +77,6 @@ public sealed class AiUsageService : IAsyncDisposable, IDisposable
             Volatile.Write(ref scanning, 0);
             refreshing.Release();
         }
-        return Query();
     }
 
     void RefreshCore(CancellationToken token)
@@ -80,7 +86,6 @@ public sealed class AiUsageService : IAsyncDisposable, IDisposable
         long read = 0;
         var visited = 0;
         var files = 0;
-        var changed = false;
         string? failure = null;
         var observed = false;
         var statePath = Path.Combine(home, "state_5.sqlite");
@@ -95,8 +100,8 @@ public sealed class AiUsageService : IAsyncDisposable, IDisposable
                     var batch = CodexSessionSnapshots.ReadBatchInto(store, statePath, 256, token);
                     metadataPending = batch.HasMore;
                     if (!metadataPending) completedStateSignature = signature;
-                    changed |= batch.Rows > 0;
                     reportDirty |= batch.Rows > 0;
+                    if (batch.Rows > 0) overview = null;
                 }
             }
             else stateObserver.Dispose();
@@ -119,8 +124,7 @@ public sealed class AiUsageService : IAsyncDisposable, IDisposable
                 observed = true;
                 files++;
                 read += result.BytesRead;
-                changed |= result.BytesRead > 0;
-                reportDirty |= result.BytesRead > 0;
+                if (result.CursorChanged) { reportDirty = true; overview = null; }
                 if (!result.HasMore) activeSource = null;
             }
             catch (Exception exception) when (IsSourceError(exception))
@@ -132,16 +136,8 @@ public sealed class AiUsageService : IAsyncDisposable, IDisposable
             }
         }
         token.ThrowIfCancellationRequested();
-        string? report = null;
-        reportDirty |= changed;
-        if (reportDirty)
-        {
-            report = store.ReportJson(DateTimeOffset.UtcNow);
-            reportDirty = false;
-        }
         lock (stateGate)
         {
-            if (report is not null) cachedReport = report;
             error = failure;
             state = failure is not null ? "error" : observed ? "local_sources" : "not_observed";
             if (failure is null && observed) lastSuccess = DateTimeOffset.UtcNow;
@@ -150,10 +146,34 @@ public sealed class AiUsageService : IAsyncDisposable, IDisposable
         }
     }
 
-    public Task<string> ReportAsync(CancellationToken cancellationToken = default)
+    internal async Task<object> OverviewAsync(CancellationToken token)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-        return Task.FromResult(Query());
+        await refreshing.WaitAsync(token).ConfigureAwait(false);
+        try { return overview ??= await Task.Run(store.Overview, token).ConfigureAwait(false); }
+        finally { refreshing.Release(); }
+    }
+
+    public async Task<string> ReportAsync(CancellationToken cancellationToken = default)
+    {
+        // 唯一连接与后台扫描共用串行门。多个同时打开的窗口只重建一次明细。
+        ObjectDisposedException.ThrowIf(disposed, this);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(stopped.Token, cancellationToken);
+        await refreshing.WaitAsync(linked.Token).ConfigureAwait(false);
+        try
+        {
+            if (reportDirty)
+            {
+                var report = await Task.Run(() => store.ReportJson(DateTimeOffset.UtcNow), linked.Token).ConfigureAwait(false);
+                lock (stateGate) cachedReport = report;
+                reportDirty = false;
+            }
+        }
+        catch (Exception exception) when (IsSourceError(exception))
+        {
+            lock (stateGate) { error = exception.Message; state = "error"; }
+        }
+        finally { refreshing.Release(); }
+        return Query();
     }
 
     // 账户读取由用户显式触发，与每分钟本地扫描独立。

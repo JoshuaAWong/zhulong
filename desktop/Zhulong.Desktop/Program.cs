@@ -174,6 +174,7 @@ internal static class Program
         var menu = new ZhulongContextMenu();
         trayMenu = menu;
         menu.Add("打开烛龙", OpenWindow);
+        menu.Add("标记刚才卡顿", () => { var message = hub!.MarkStall(); tray?.ShowBalloonTip(3000, "卡顿记录", message, Forms.ToolTipIcon.Info); });
         menu.Add("显示桌面贴边挂件", async () => await NativeAsync(Synchronous(() => SetDockVisibility(resourceDock is null))), resourceDock is not null);
         menu.Add("整理内存", async () => await AccelerateMemoryAsync(null)).IsEnabled = !acceleratingMemory;
         menu.Items.Add(new Separator());

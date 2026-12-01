@@ -27,6 +27,8 @@ internal sealed class CommitLimitJob
             return (null, "skipped:invalid_limit");
         if (SafetyPolicy.NameBlocked(Path.GetFileName(expectedPath)))
             return (null, "skipped:protected_process");
+        // 长时间在前台的目标只读一次窗口PID，避免重试时重复申请句柄和Job。
+        if (IsForeground(pid)) return (null, "skipped:foreground");
 
         using var process = OpenProcess(ProcessRights, false, pid);
         if (process.IsInvalid)
@@ -62,10 +64,7 @@ internal sealed class CommitLimitJob
             if (!Configure(job, limitBytes)) return (null, Failure("set_limit"));
             if (!IsProcessInJob(process, IntPtr.Zero, out var inJob)) return (null, Failure("query_job"));
             // 空Job允许系统在兼容情况下嵌套；既有Job的设置保持不变。
-            var foreground = GetForegroundWindow();
-            if (foreground != IntPtr.Zero && GetWindowThreadProcessId(foreground, out var foregroundPid) != 0 &&
-                foregroundPid == pid)
-                return (null, "skipped:foreground");
+            if (IsForeground(pid)) return (null, "skipped:foreground");
             var wait = WaitForSingleObject(process, 0);
             if (wait == 0) return (null, "skipped:process_gone");
             if (wait != 258) return (null, Failure("query_process_state"));
@@ -99,6 +98,12 @@ internal sealed class CommitLimitJob
             return user is not (null or "S-1-5-18" or "S-1-5-19" or "S-1-5-20") &&
                 string.Equals(user, current.User?.Value, StringComparison.Ordinal);
         }
+    }
+
+    static bool IsForeground(int pid)
+    {
+        var window = GetForegroundWindow();
+        return window != IntPtr.Zero && GetWindowThreadProcessId(window, out var foreground) != 0 && foreground == pid;
     }
 
     static uint CurrentSessionId() =>

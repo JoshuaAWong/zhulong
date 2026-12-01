@@ -4,7 +4,10 @@ using System.Text.Json;
 
 namespace Zhulong.Runtime.Providers.AI;
 
-public sealed record ScanResult(long BytesRead, int LinesRead, int EventsAdded, bool HasMore, long AnchorBytesRead = 0);
+public sealed record ScanResult(long BytesRead, int LinesRead, int EventsAdded, bool HasMore, long AnchorBytesRead = 0)
+{
+    internal bool CursorChanged { get; init; }
+}
 
 public sealed class CodexScanner(UsageStore store)
 {
@@ -99,7 +102,7 @@ public sealed class CodexScanner(UsageStore store)
         store.SaveCursor(path, cursor, transaction);
         cancellationToken.ThrowIfCancellationRequested();
         transaction.Commit();
-        return new ScanResult(read, lines, added, hasMore, anchorBytes);
+        return new ScanResult(read, lines, added, hasMore, anchorBytes) { CursorChanged = true };
     }
 
     static string Anchor(FileStream stream, long offset, ref long bytes)

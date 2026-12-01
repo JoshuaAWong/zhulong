@@ -124,15 +124,34 @@ public sealed partial class UsageStore : IDisposable
 
     public string ReportJson(DateTimeOffset now) => ReportJson(now, "codex", "openai");
 
+    internal object Overview()
+    {
+        using var command = Command("""
+            SELECT SUM(total_tokens), (SELECT COUNT(*) FROM session_snapshots),
+                   EXISTS(SELECT 1 FROM source_cursors) FROM usage_records
+            """);
+        using var row = command.ExecuteReader();
+        row.Read();
+        long? tokens = row.IsDBNull(0) ? null : row.GetInt64(0);
+        var sessions = row.GetInt64(1);
+        if (tokens is null && (sessions > 0 || row.GetBoolean(2))) tokens = 0;
+        return new { totals = new { total_tokens = tokens, total_tokens_exact = tokens?.ToString(CultureInfo.InvariantCulture) },
+            metadata_session_count = sessions == 0 && tokens is null ? (long?)null : sessions };
+    }
+
     internal string ReportJson(DateTimeOffset now, string tool, string provider)
     {
         // 明细只在显式查询时聚合，倒计时不触发来源扫描。
         var sessions = new List<object>();
+        // 先在索引上配对，再按账本行号读取明细，避免大账本按事件标识反复随机读页。
         using (var command = Command("""
+            WITH links AS MATERIALIZED (
+                SELECT a.rowid AS sid,b.rowid AS uid FROM usage_sessions a CROSS JOIN usage_records b
+                ON a.event_id=b.event_id ORDER BY b.rowid)
             SELECT s.session_id,MAX(s.parent_session_id),u.model,MIN(u.timestamp),MAX(u.timestamp),COUNT(*),
                 SUM(input_tokens),SUM(cached_input_tokens),SUM(cache_write_tokens),
                 SUM(output_tokens),SUM(reasoning_tokens),SUM(total_tokens)
-            FROM usage_sessions s JOIN usage_records u ON s.event_id=u.event_id
+            FROM links CROSS JOIN usage_sessions s ON s.rowid=links.sid CROSS JOIN usage_records u ON u.rowid=links.uid
             GROUP BY s.session_id,u.model ORDER BY MAX(u.timestamp) DESC,s.session_id,u.model LIMIT 100
             """))
         using (var reader = command.ExecuteReader())

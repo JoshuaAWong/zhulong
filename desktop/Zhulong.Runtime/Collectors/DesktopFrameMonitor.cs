@@ -18,12 +18,18 @@ internal sealed class DesktopFrameMonitor
     bool inputWasActive;
     string state = "unavailable";
     Peak? windowPeak, pendingPeak;
+    long lastPoll;
+    internal event Action<long, DateTimeOffset, double>? LongFrame;
 
     public void Poll()
     {
         if (!nativeAvailable) return;
         try
         {
+            var poll = Stopwatch.GetTimestamp();
+            if (lastPoll != 0 && Stopwatch.GetElapsedTime(lastPoll, poll).TotalSeconds > 3)
+                Reset("warming");
+            lastPoll = poll;
             if (DCompositionGetFrameId(CompletedFrame, out var frameId) < 0 || frameId == 0)
             {
                 Reset("unavailable");
@@ -85,12 +91,14 @@ internal sealed class DesktopFrameMonitor
                     if (gap is { } interval)
                     {
                         var startedAt = utc - Stopwatch.GetElapsedTime(interval.Start, qpc);
-                        peak = Larger(peak, new(Stopwatch.GetElapsedTime(interval.Start, interval.End).TotalMilliseconds, startedAt));
+                        peak = Larger(peak, new(Stopwatch.GetElapsedTime(interval.Start, interval.End).TotalMilliseconds, startedAt, interval.Start));
                     }
                 }
             }
 
             Publish(peak, sawFrame || windowStart == frameId ? "idle" : "unavailable");
+            if (peak is { Milliseconds: >= StallWindow.FrameThresholdMs } longFrame)
+                LongFrame?.Invoke(longFrame.Tick, longFrame.StartedAt, longFrame.Milliseconds);
         }
         catch (Exception error) when (error is EntryPointNotFoundException or DllNotFoundException)
         {
@@ -137,7 +145,7 @@ internal sealed class DesktopFrameMonitor
     static Peak? Larger(Peak? left, Peak? right) =>
         right is { } candidate && (left is null || candidate.Milliseconds > left.Value.Milliseconds) ? right : left;
 
-    readonly record struct Peak(double Milliseconds, DateTimeOffset StartedAt);
+    readonly record struct Peak(double Milliseconds, DateTimeOffset StartedAt, long Tick);
 
     [StructLayout(LayoutKind.Sequential)]
     readonly record struct TargetId(uint DisplayLow, int DisplayHigh, uint RenderLow, int RenderHigh,

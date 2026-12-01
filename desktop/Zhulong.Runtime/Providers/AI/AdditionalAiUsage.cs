@@ -117,7 +117,7 @@ internal sealed class AdditionalAiUsage : IAsyncDisposable
         }
     }
 
-    internal object Report()
+    internal object Report(bool kimiOnly = false)
     {
         AiAccountPreferences preferences;
         try { preferences = AiAccountProfiles.Load(directory); }
@@ -126,11 +126,14 @@ internal sealed class AdditionalAiUsage : IAsyncDisposable
         try { webKimi = KimiWebAccounts.LoadEntries(directory); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException) { webKimi = []; }
         string? walletKeyVersion = null, walletOverride = null, glmOverride = null;
-        try { walletKeyVersion = AiAccountProfiles.DeepSeekKeyVersion(directory); }
-        catch (Win32Exception) { walletOverride = "unavailable"; }
-        if (walletKeyVersion is null) walletOverride ??= "not_configured";
-        try { if (!AiAccountProfiles.HasGlmKey(directory)) glmOverride = "not_configured"; }
-        catch (Win32Exception) { glmOverride = "unavailable"; }
+        if (!kimiOnly)
+        {
+            try { walletKeyVersion = AiAccountProfiles.DeepSeekKeyVersion(directory); }
+            catch (Win32Exception) { walletOverride = "unavailable"; }
+            if (walletKeyVersion is null) walletOverride ??= "not_configured";
+            try { if (!AiAccountProfiles.HasGlmKey(directory)) glmOverride = "not_configured"; }
+            catch (Win32Exception) { glmOverride = "unavailable"; }
+        }
         var now = DateTimeOffset.UtcNow;
         lock (gate)
         {
@@ -144,9 +147,7 @@ internal sealed class AdditionalAiUsage : IAsyncDisposable
             var (kimiState, kimiReport) = kimi.Snapshot;
             var (secondState, secondReport) = secondKimi.Snapshot;
             var (glmState, glmReport) = glm.Snapshot;
-            return new[]
-            {
-                new { tool = "kimi", state = kimiState, report = kimiReport, accounts = new[]
+            var kimiUsage = new { tool = "kimi", state = kimiState, report = kimiReport, accounts = new[]
                 {
                     Account(Primary, preferences.KimiPrimary, "kimi_local_api", primary, now, null, null),
                     Account(Secondary, preferences.KimiSecondary, "kimi_local_api", secondary, now,
@@ -157,7 +158,11 @@ internal sealed class AdditionalAiUsage : IAsyncDisposable
                     var reading = accounts.GetValueOrDefault(entry.Id);
                     if (reading?.Revision != entry.Revision) reading = null;
                     return Account(entry.Id, entry.Label, "kimi_web_oauth", reading, now, null, null);
-                })).ToArray() },
+                })).ToArray() };
+            if (kimiOnly) return new[] { kimiUsage };
+            return new[]
+            {
+                kimiUsage,
                 new { tool = "zcode", state = glmState, report = glmReport, accounts = new[]
                 {
                     Account(Glm, preferences.Glm, "glm_official_plan", plan, now, glmOverride, null)

@@ -297,7 +297,8 @@ internal sealed class DesktopWindow : Window
             id = message.GetProperty("id").GetInt32();
             var api = message.GetProperty("api").GetString()!;
             if (usageCard && !AllowsCardOperation(kind, api)) throw new ArgumentException("用量卡仅支持读取 AI 用量。");
-            var metric = message.TryGetProperty("metric", out var metricValue) ? metricValue.GetString() : null;
+            var metric = usageCard && api == "usage" ? "kimi-card" :
+                message.TryGetProperty("metric", out var metricValue) ? metricValue.GetString() : null;
             var hours = message.TryGetProperty("hours", out var hoursValue) ? hoursValue.GetInt32() : 24;
             object? result;
             if(api=="show-settings"){SettingsRequested?.Invoke();result=new{status="opened"};}
@@ -307,6 +308,7 @@ internal sealed class DesktopWindow : Window
                 AiSettingsRequested?.Invoke(metric);
                 result = new { status = "opened" };
             }
+            else if (api == "action" && metric == DataHub.MarkStallAction) result = hub.MarkStall();
             else if(api=="action")
             {
                 var decision=metric is null?null:hub.FindAction(metric);

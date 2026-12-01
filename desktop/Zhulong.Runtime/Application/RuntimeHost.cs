@@ -16,11 +16,15 @@ public sealed record ManualTrimReport(IReadOnlyList<ActionResult> Results, long?
 // 唯一后台属主：独立节拍，无重叠；UI只读快照，慢IO不阻塞快采样。
 public sealed class RuntimeHost : IDisposable
 {
+    public const string MarkStallAction = "mark-stall";
     readonly object storeGate=new(), lifecycleGate=new(), decisionGate=new();
     readonly string directory;
     readonly MonitorStore store;
     readonly SystemMonitor monitor;
     readonly DesktopFrameMonitor desktopFrames=new();
+    readonly StallWindow stallWindow = new();
+    readonly StallIoSampler stallIo = new();
+    ForegroundId? lastForeground;
     readonly RuleEngine rules;
     readonly ActionCoordinator actions;
     readonly CommitLimitMonitor commitLimits;
@@ -39,6 +43,7 @@ public sealed class RuntimeHost : IDisposable
     CancellationTokenSource? liveNetworkCancellation;
     Task liveNetworkTask = Task.CompletedTask;
     public RuntimeSettings Settings {get;}
+    public IReadOnlyList<CommitLimitStatus> CommitLimitStatuses => commitLimits.Statuses;
     public LiveSystemReadout? LiveReadout => Volatile.Read(ref liveReadout);
     public LiveNetworkReadout? LiveNetwork => Volatile.Read(ref liveNetwork);
     public event Action<SystemSnapshot>? Sampled;
@@ -50,6 +55,7 @@ public sealed class RuntimeHost : IDisposable
     public RuntimeHost(string directory)
     {
         this.directory=directory;Directory.CreateDirectory(directory);
+        desktopFrames.LongFrame += stallWindow.Frame;
         Settings=new SettingsStore(directory).Load();
         store=new(Path.Combine(directory,"monitor.db"));monitor=new(Settings);rules=new(Settings);
         actions=new(Settings,statePath:Path.Combine(directory,"actions.json"),audit:result=>
@@ -79,7 +85,7 @@ public sealed class RuntimeHost : IDisposable
                RunLoop("桌面帧间隔",TimeSpan.FromMilliseconds(500),()=>{desktopFrames.Poll();return Task.CompletedTask;}),
                RunLoop("慢采集",TimeSpan.FromSeconds(60),()=>monitor.CollectSlowAsync(stopped.Token)),
                RunLoop("安全动作",TimeSpan.FromSeconds(5),ProcessActionsAsync),
-               RunLoop("AI统计",TimeSpan.FromSeconds(60),async()=>{await usage.RefreshAsync(stopped.Token);await additionalUsage.RefreshLocalAsync(stopped.Token);}),
+               RunLoop("AI统计",TimeSpan.FromSeconds(60),async()=>{await usage.ScanAsync(stopped.Token);await additionalUsage.RefreshLocalAsync(stopped.Token);}),
                RunLoop("自身资源",TimeSpan.FromHours(1),()=>{using var process=Process.GetCurrentProcess();lock(storeGate)store.SaveSelf(DateTimeOffset.UtcNow,process.PrivateMemorySize64,process.WorkingSet64,process.HandleCount,process.TotalProcessorTime.TotalSeconds);return Task.CompletedTask;}),
                RunLoop("历史清理",TimeSpan.FromHours(6),()=>{lock(storeGate)store.Cleanup(Settings.RetentionDays);return Task.CompletedTask;})];
         if (Settings.CommitLimitsEnabled && Settings.CommitLimits.Count != 0)
@@ -104,14 +110,22 @@ public sealed class RuntimeHost : IDisposable
     {
         // 显示单独计算CPU差分，完整采样保留自身周期和基线。
         var current = NativeCounters.CpuTimes();
-        var (cpu, _, _) = NativeCounters.CpuLoad(readoutBaseline, current);
+        var (cpu, busiest, _) = NativeCounters.CpuLoad(readoutBaseline, current);
         readoutBaseline = current;
         var (physical, used, total) = NativeCounters.PhysicalMemory();
         var value = new LiveSystemReadout(DateTimeOffset.UtcNow, cpu, physical, used, total);
         Volatile.Write(ref liveReadout, value);
         ReadoutChanged?.Invoke(value);
+        var tick = Stopwatch.GetTimestamp();
+        var metrics = Volatile.Read(ref latest)?.Metrics;
+        lastForeground = ForegroundId.Read(lastForeground);
+        stallWindow.Observe(new(tick, cpu, busiest, total - used, lastForeground, stallIo.Poll(monitor.ReadableDisks, tick),
+            metrics?.GetValueOrDefault("cpu_top_pct"), metrics?.GetValueOrDefault("io_top_mb_s")));
         return Task.CompletedTask;
     }
+
+    public string MarkStall() => stopped.IsCancellationRequested ? "烛龙正在退出。" :
+        stallWindow.Mark(Stopwatch.GetTimestamp(), DateTimeOffset.UtcNow);
 
     public void SetLiveNetworkEnabled(bool enabled)
     {
@@ -182,9 +196,16 @@ public sealed class RuntimeHost : IDisposable
         if(!string.IsNullOrEmpty(value.Error)&&value.Error!=prior?.Error)events.Add(new(value.Timestamp,"部分指标采集失败",value.Error,"warning"));
         var freshEvents = events.Count;
         events.AddRange(rules.RecoveredMemoryAlerts.Select(notice => notice.Event));
+        var stall = stallWindow.Ready;
+        if (stall is not null) events.Add(stall);
         Volatile.Write(ref latest,value);
         Exception? storageError=null;
-        try{lock(storeGate)store.Save(value,events);desktopFrames.CompleteSave();}
+        try
+        {
+            lock(storeGate) store.Save(value,events);
+            desktopFrames.CompleteSave();
+            if (stall is not null) stallWindow.Saved(stall);
+        }
         catch(Exception error)when(error is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException){storageError=error;}
         lock(decisionGate)
         {
@@ -261,6 +282,11 @@ public sealed class RuntimeHost : IDisposable
                     throw new ArgumentException("不支持的历史查询。");
                 return await Task.Run(()=>new {points=store.History(metric,hours)},stopped.Token);
             case "events":return await Task.Run(()=>new {events=store.Events(hours)},stopped.Token);
+            case "usage" when metric == "overview":return await usage.OverviewAsync(stopped.Token);
+            case "usage" when metric == "kimi-card":
+                var card = new JsonObject { ["provider_reports"] = JsonSerializer.SerializeToNode(additionalUsage.Report(kimiOnly: true)) };
+                PreserveTokenPrecision(card);
+                return JsonSerializer.SerializeToElement(card);
             case "usage":return AiReport(await usage.ReportAsync(stopped.Token));
             case "refresh-usage":
                 var local=await usage.RefreshAsync(stopped.Token);
@@ -270,7 +296,7 @@ public sealed class RuntimeHost : IDisposable
             case "refresh-provider-account":
                 await additionalUsage.RefreshAccountAsync(metric ?? "",stopped.Token);
                 return AiReport(await usage.ReportAsync(stopped.Token));
-            case "health":lock(failures)return new {paused=Paused,muted=Muted,failures=new Dictionary<string,string>(failures),sampleSeconds=Settings.SampleSeconds,commitEnter=Settings.Alerts.CommitEnter};
+            case "health":lock(failures)return new {paused=Paused,muted=Muted,failures=new Dictionary<string,string>(failures),sampleSeconds=Settings.SampleSeconds,commitEnter=Settings.Alerts.CommitEnter,commitLimits=CommitLimitStatuses};
             case "actions":lock(decisionGate)return pending.Concat(manualActions).Select(x=>new {id=x.Key,title=x.Value.Title,text=x.Value.Text,action=x.Value.SuggestedAction,target=x.Value.Target??x.Value.ProcessName}).ToArray();
             default:throw new ArgumentException("不支持的面板请求。");
         }
@@ -448,6 +474,13 @@ public sealed class RuntimeHost : IDisposable
         SetLiveNetworkEnabled(false);
         await liveNetworkTask.ConfigureAwait(false);
         foreach(var loop in loops)try{await loop.ConfigureAwait(false);}catch(OperationCanceledException){}
+        stallIo.Dispose();
+        if (stallWindow.Finish() is { } lastStall)
+        {
+            try { Record(lastStall); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
+            { WriteDiagnostic("卡顿现场", error.Message); }
+        }
         if(activeManual is not null)try{await activeManual.ConfigureAwait(false);}catch(OperationCanceledException){}catch(Exception error)when(error is not(OutOfMemoryException or StackOverflowException)){WriteDiagnostic("手动操作",error.Message);}
         if(activeImport is not null)try{await activeImport.ConfigureAwait(false);}catch(OperationCanceledException){}catch(Exception error)when(error is not(OutOfMemoryException or StackOverflowException)){WriteDiagnostic("历史导入",error.Message);}
         commitLimits.ReleaseAll();

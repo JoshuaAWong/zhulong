@@ -16,6 +16,7 @@ public static partial class RuntimeSafetyTests
         var assertions = 0;
         void Check(bool value, string message) { assertions++; if (!value) throw new InvalidOperationException(message); }
         var now = DateTimeOffset.UtcNow;
+        CheckStallWindow(Check, now);
         var policy = new ProcessPolicy("fixture.exe", 15, 60, 2, "fixture-folder");
         RuntimeSettings Settings() => new() { WatchProcesses = [policy], TrimProcesses = [new("fixture.exe",PathContains:"fixture-folder")], AutoKill = [], ThrottleRules = [new("fixture.exe")], RestartServices = ["FixtureService"] };
         FakeProcesses Fake() => new(new ProcessIdentity(7654321, "fixture.exe", now.AddMinutes(-10).UtcTicks, 16, 3, "C:/fixture-folder/fixture.exe"));
@@ -295,6 +296,7 @@ public static partial class RuntimeSafetyTests
             "仅告警的进程水位事件不生成终止建议");
         CheckMemoryAlertRecovery(Check, Snapshot, now.UtcTicks);
         CheckMuMuIdentity(Check, now);
+        CheckLimitCoverage(Check);
         CheckCommitGrowth(Check, now.UtcTicks);
         CheckCpuTemperature(Check, now);
         return assertions;
@@ -345,6 +347,53 @@ public static partial class RuntimeSafetyTests
         check(valueRecovered.RecoveredMemoryAlerts.Count == 0, "进程一次回落保留活动通知");
         valueRecovered.Evaluate(Sample(40, 7), 60);
         check(valueRecovered.RecoveredMemoryAlerts.Single().Recovered, "进程连续两次回落撤回通知");
+    }
+
+    static void CheckLimitCoverage(Action<bool, string> check)
+    {
+        const long gib = 1L << 30;
+        var path = Environment.ProcessPath!;
+        var name = Path.GetFileName(path);
+        var policy = new CommitLimitPolicy(name, path, 1, 4);
+        var settings = new RuntimeSettings { CommitLimits = [policy] };
+        var audit = new List<RuntimeEvent>();
+        var monitor = new CommitLimitMonitor(settings, audit.Add);
+        check(monitor.Statuses.Single().State == "disabled", "关闭时面板直接显示禁用，不需要枚举进程");
+        settings.CommitLimitsEnabled = true;
+        monitor = new CommitLimitMonitor(settings, audit.Add);
+        var rows = CommitLimitProcesses.Read(new(StringComparer.OrdinalIgnoreCase) { name }, (_, _) => null);
+        var self = rows.Single(row => row.Pid == Environment.ProcessId);
+        check(self.Created > 0 && self.PrivateBytes > 0 && string.Equals(self.Path, path, StringComparison.OrdinalIgnoreCase),
+            "原生名字快照应取得当前位宽进程的准确PID、创建时间、完整路径、私有提交");
+        check(CommitLimitMonitor.PathState(path) is null &&
+            CommitLimitMonitor.PathState(Path.Combine(Path.GetDirectoryName(path)!, Guid.NewGuid().ToString("N"))) == "path_missing",
+            "已升级移走的路径应显示失效");
+        var created = DateTime.UtcNow.AddSeconds(1).Ticks;
+        var first = new CommitLimitCandidate(name, 300, created, path, gib);
+        var second = first with { Pid = 301, PrivateBytes = gib / 2 };
+        var stranger = first with { Pid = 302, Path = path + ".other", PrivateBytes = 9 * gib };
+        var calls = 0;
+        (CommitLimitJob?, string) Apply(int pid, long ticks, string image, ulong bytes)
+        { calls++; return (null, calls == 1 ? "skipped:foreground" : "degraded:fixture"); }
+        monitor.Observe([first, second, stranger], 10, true, Apply);
+        var row = monitor.Statuses.Single();
+        check(row.State == "mixed" && row.ProcessCount == 2 && row.TotalCommitGb == 1.5 && row.LargestPid == 300 &&
+            row.States["foreground_wait"] == 1 && row.States["path_mismatch"] == 1 && row.GrowingPid is null,
+            "合计只含完整路径匹配，混合状态与首次不可比增长需明确");
+        monitor.Observe([first, second], 11, true, Apply);
+        check(calls == 1 && audit.Count == 1, "前台等待轮次不能重复申请或刷审计");
+        monitor.Observe([first with { PrivateBytes = gib + (10L << 20) }, second], 15, true, Apply);
+        row = monitor.Statuses.Single();
+        check(calls == 2 && row.States["failed"] == 1 && row.GrowingPid == 300 && row.GrowthMiBPerSecond == 2,
+            "前台等待期满重新核验，增长按同一身份的真实时间差计算");
+        monitor.Observe([first with { Created = created + 1 }, second with { Path = null }], 16, false, Apply);
+        row = monitor.Statuses.Single();
+        check(row.States["paused"] == 1 && row.GrowingPid is null && row.TotalCommitGb is null &&
+            row.ProcessCount == 1 && calls == 2, "PID复用不得继承增长/动作，未知读数不能冒充合计");
+        monitor.Observe([first with { Created = created - TimeSpan.TicksPerDay }], 20, true, Apply);
+        check(monitor.Statuses.Single().State == "preexisting" && calls == 2, "已运行目标可以统计但不处置");
+        monitor.Observe([], 21, true, Apply);
+        check(monitor.Statuses.Single() is { State: "not_running", TotalCommitGb: 0 }, "正常退出后清空当前用量");
     }
 
     static void CheckMuMuIdentity(Action<bool, string> check, DateTimeOffset now)

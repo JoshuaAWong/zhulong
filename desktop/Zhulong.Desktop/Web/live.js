@@ -547,8 +547,41 @@
   healthNode.setAttribute("role", "status");
   const healthFailures = node("ul", undefined, "live-runtime-failures"); healthFailures.hidden = true;
   $(".navigation-row").after(healthNode, healthFailures);
+  const marker = $("#stallMarker"), markerButton = marker.querySelector("button");
+  const limitsPanel = $("#commitLimitDetails");
+  marker.hidden = limitsPanel.hidden = cardOnly;
+  markerButton.addEventListener("click", async () => {
+    markerButton.disabled = true;
+    try { marker.querySelector("[role=status]").textContent = await request("action", { metric: "mark-stall" }); }
+    catch (error) { marker.querySelector("[role=status]").textContent = "标记失败：" + error.message; }
+    finally { markerButton.disabled = false; }
+  });
+  const limitStates = {disabled:"已关闭", warming:"等待读数", not_running:"尚未启动", path_missing:"配置路径已失效",
+    path_mismatch:"同名程序路径不同", instance_unverified:"实例待核验", unavailable:"读数不可用",
+    preexisting:"启动前已运行", paused:"暂停挂载", below_threshold:"未到挂载水位", foreground_wait:"等待切到后台",
+    applied:"已挂限", failed:"挂载失败", mixed:"多种状态"};
+  function renderLimits() {
+    if (!limitsPanel.open || $("#events").hidden || document.hidden) return;
+    const rows = health?.commitLimits, body = limitsPanel.querySelector("tbody"), note = limitsPanel.querySelector("p");
+    body.replaceChildren();
+    note.textContent = !Array.isArray(rows) ? "等待读取硬限状态" : rows.length ? "" : "本机尚未配置进程硬限";
+    (rows || []).forEach(item => {
+      const stateText = key => limitStates[key] || "状态未知";
+      const state = item.state === "mixed" ? Object.entries(item.states || {}).map(([key, count]) => stateText(key) + " " + count).join("、") : stateText(item.state);
+      const gib = amount => Number.isFinite(amount) ? number(amount, 2) + " GiB" : "—";
+      const row = document.createElement("tr");
+      const values = [[item.name, item.instance].filter(Boolean).join(" · "), gib(item.maxCommitGb), state,
+        number(item.appliedCount, 0) + " / " + number(item.processCount, 0), gib(item.totalCommitGb),
+        item.largestPid ? "PID " + item.largestPid + " · " + gib(item.largestCommitGb) : "—",
+        item.growingPid ? "PID " + item.growingPid + " · +" + number(item.growthMiBPerSecond, 2) + " MiB/s" : "—"];
+      row.append(...values.map(value => node("td", value)));
+      body.append(row);
+    });
+  }
+  limitsPanel.addEventListener("toggle", renderLimits);
   function applyHealth(value) {
     health = value;
+    renderLimits();
     if (!value) { healthNode.textContent = "后台状态待同步"; return; }
     const failures = Array.isArray(value.failures) ? value.failures : value.failures && typeof value.failures === "object" ? Object.entries(value.failures).map(([key, failure]) => key + "：" + (failure?.message || failure?.error || failure)) : value.failures ? [String(value.failures)] : [];
     healthNode.textContent = "自动处置" + (value.paused ? "已暂停" : "未暂停") + "；临时静音" + (value.muted ? "生效" : "未启用") + "；采样周期 " + number(value.sampleSeconds, 0) + " 秒" + (failures.length ? "；有 " + failures.length + " 项异常" : "");
@@ -718,6 +751,11 @@
     return track;
   }
 
+  function renderUsageOverview(value) {
+    text(".ai-summary h2", "Codex 已采集用量");
+    $(".ai-summary p").replaceChildren(tokenAmount(value?.totals, "total_tokens", { compact: true }), " tokens · " + number(value?.metadata_session_count, 0) + " 个会话快照");
+    text(".ai-price strong", "—"); text(".ai-price>span", "未估算费用");
+  }
   function applyUsage(value) {
     const wrapper = value && Object.hasOwn(value, "report") ? value : null;
     quotaInkObserver.disconnect();
@@ -732,9 +770,7 @@
     value = wrapper ? wrapper.report : value;
     const totals = value?.totals;
     const accountUsage = wrapper?.account_usage, accountQuota = wrapper?.account_quota;
-    text(".ai-summary h2", "Codex 已采集用量");
-    $(".ai-summary p").replaceChildren(tokenAmount(totals, "total_tokens", { compact: true }), " tokens · " + number(value?.metadata_session_count, 0) + " 个会话快照");
-    text(".ai-price strong", "—"); text(".ai-price>span", "未估算费用");
+    renderUsageOverview(value);
     text("#usage .page-title h2", "Codex 会话账本"); text("#usage .page-title>div>p:nth-of-type(2)", "请求明细与会话累计快照分别展示，不相加。");
     const summary = all(".usage-summary>div");
     ["账户已消耗 Token", "本机请求累计 Token", "本机会话快照"].forEach((label, index) => summary[index].querySelector("span").textContent = label);
@@ -1009,7 +1045,11 @@
       const failed = values.filter(value => value.status === "rejected");
       if (failed.length) status("部分读取未完成：" + failed.map(value => value.reason.message).join("；"));
       await readHistory();
-      if (!lastUsageRead || Date.now() - lastUsageRead >= 60000) await readUsage();
+      if (cardOnly || !$("#usage").hidden) {
+        if (!lastUsageRead || Date.now() - lastUsageRead >= 60000) await readUsage();
+      } else if (!$("#overview").hidden) {
+        renderUsageOverview(await request("usage", { metric: "overview" }));
+      }
     } catch (error) { if (!document.hidden) status("读取暂不可用：" + error.message + (latest?.timestamp ? " · 保留 " + date(latest.timestamp) + " 样本" : "")); }
     finally { refreshing = false; }
   }
@@ -1024,8 +1064,9 @@
     if (button?.dataset.metric || button?.dataset.range) { moreMetrics.value = Object.hasOwn(metricsByName, currentMetric) ? currentMetric : ""; readHistory().catch(error => status("历史读取失败：" + error.message)); }
     if (button?.dataset.page || button?.dataset.go) {
       if ((button.dataset.page || button.dataset.go) === "overview") { updateReadoutNumbers(); renderChart(); } else clearChartHover();
+      if ((button.dataset.page || button.dataset.go) === "events") renderLimits();
     }
-    if (button?.dataset.page === "usage" || button?.dataset.go === "usage") { countdown(); if (!usage) readUsage(); }
+    if (button?.dataset.page === "usage" || button?.dataset.go === "usage") { countdown(); if (!usage || Date.now() - lastUsageRead >= 60000) readUsage(); }
   });
   document.addEventListener("visibilitychange", () => {
     timers();
