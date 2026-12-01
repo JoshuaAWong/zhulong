@@ -6,10 +6,10 @@
   #define OutputDir "..\dist"
 #endif
 #ifndef AppVersion
-  #define AppVersion "0.3.17"
+  #define AppVersion "0.3.18"
 #endif
 #ifndef VersionInfoNumber
-  #define VersionInfoNumber "0.3.17.0"
+  #define VersionInfoNumber "0.3.18.0"
 #endif
 
 [Setup]
@@ -42,8 +42,15 @@ VersionInfoVersion={#VersionInfoNumber}
 
 [Tasks]
 Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "快捷方式："; Flags: unchecked
+#ifdef PawnIOInstaller
+Name: "cputemperature"; Description: "安装 PawnIO 2.2.0 官方签名驱动，用于读取 CPU 温度（需要管理员权限）"; GroupDescription: "硬件监测"; Flags: unchecked checkedonce; Check: OfferPawnIO
+#endif
 
 [Files]
+#ifdef PawnIOInstaller
+; 放在固实压缩数据的前端，仅在已勾选的交互安装中临时提取。
+Source: "{#PawnIOInstaller}"; DestName: "PawnIO_setup.exe"; Flags: dontcopy
+#endif
 ; 数据、更新暂存、源码及调试文件不进入安装包；安装标记由PostInstall单独生成。
 Source: "{#RuntimeDir}\*"; DestDir: "{app}"; Excludes: "\data,\data\*,\updates,\updates\*,\installation.json,*.cs,*.csproj,*.sln,*.py,*.pyc,*.pdb"; Flags: ignoreversion recursesubdirs createallsubdirs
 
@@ -63,6 +70,39 @@ Filename: "{app}\Zhulong.exe"; Parameters: "--uninstall-tasks"; Flags: runhidden
 #endif
 
 [Code]
+#ifdef PawnIOInstaller
+function OfferPawnIO: Boolean;
+begin
+  Result := not WizardSilent and not RegKeyExists(HKLM64, 'SYSTEM\CurrentControlSet\Services\PawnIO');
+end;
+
+procedure InstallOptionalPawnIO;
+var
+  SetupFile: String;
+  Code: Integer;
+begin
+  if not OfferPawnIO or not WizardIsTaskSelected('cputemperature') then Exit;
+  try
+    ExtractTemporaryFile('PawnIO_setup.exe');
+    SetupFile := ExpandConstant('{tmp}\PawnIO_setup.exe');
+    if CompareText(GetSHA256OfFile(SetupFile), '{#PawnIOSHA256}') <> 0 then
+      RaiseException('PawnIO 安装器完整性校验失败。');
+    if not ShellExec('runas', SetupFile, '-install -silent', ExpandConstant('{tmp}'),
+      SW_SHOWNORMAL, ewWaitUntilTerminated, Code) then
+      RaiseException(SysErrorMessage(Code));
+    case Code of
+      0: Log('PawnIO 2.2.0 installed.');
+      3010: MsgBox('PawnIO 已安装。请在方便时重启 Windows 以启用 CPU 温度读取。', mbInformation, MB_OK);
+    else
+      RaiseException('PawnIO 返回错误码 ' + IntToStr(Code) + '。');
+    end;
+  except
+    MsgBox('未完成可选 CPU 温度驱动安装。烛龙其他功能可正常使用。' + #13#10 +
+      GetExceptionMessage, mbInformation, MB_OK);
+  end;
+end;
+#endif
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then
@@ -70,5 +110,8 @@ begin
     if not SaveStringToFile(ExpandConstant('{app}\installation.json'),
       '{"mode":"installed","version":"{#AppVersion}"}', False) then
       RaiseException('Cannot write installation.json.');
+#ifdef PawnIOInstaller
+    InstallOptionalPawnIO;
+#endif
   end;
 end;

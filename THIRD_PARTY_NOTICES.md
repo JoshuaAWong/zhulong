@@ -10,6 +10,7 @@
 | pystray | 0.19.5 | LGPLv3 | Windows 系统托盘；https://github.com/moses-palmer/pystray |
 | Pillow | 12.3.0 | MIT-CMU | 托盘图标绘制；https://github.com/python-pillow/Pillow |
 | winotify | 1.1.0 | MIT | Windows toast 通知；https://github.com/versa-syahptr/winotify |
+| LibreHardwareMonitorLib | 0.9.6 | MPL-2.0 | 桌面版 CPU 封装温度；[源码及分发许可](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/tree/v0.9.6) |
 
 随包分发的 Chart.js 与 @kurkle/color 的完整 MIT 许可证文本分别见：
 

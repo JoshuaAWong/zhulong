@@ -687,7 +687,8 @@ internal sealed class ResourceDockWindow : Window
         cpuTemperature.ToolTip = temperature?.State switch
         {
             null or "not_sampled" => "等待首次 CPU 温度采样。",
-            "unavailable" => "未读到 CPU 温度。请确认 Core Temp 在当前会话运行且已启用共享内存。",
+            "unavailable" => "未读到 CPU 温度。可检查 Core Temp 共享内存，或确认已安装 PawnIO 并重启烛龙。",
+            "timeout" => "CPU 温度读取超时，等待下次采样。",
             "stale" => "上次 CPU 温度已过期，等待新的传感器读数。",
             _ => temperature?.Label ?? "处理器温度"
         };
@@ -865,7 +866,8 @@ internal sealed class ResourceDockWindow : Window
                 "过期温度应显示未知并说明原因");
             thermal.Metrics["cpu_temp_c"] = new("cpu_temp_c", null, "°C", State: "unavailable");
             dock.ApplySample(thermal);
-            check(dock.cpuTemperature.Text == "—" && dock.cpuTemperature.ToolTip?.ToString()?.Contains("共享内存") == true,
+            check(dock.cpuTemperature.Text == "—" && dock.cpuTemperature.ToolTip?.ToString() is { } missingTemperature &&
+                missingTemperature.Contains("共享内存") && missingTemperature.Contains("PawnIO"),
                 "缺少温度来源时应提示可核对的采集端");
             dock.ApplyNetwork(null);
             check(dock.download.Text == "—" && dock.upload.Text == "—" && dock.downloadUnit.Text == "" &&

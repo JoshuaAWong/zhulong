@@ -297,6 +297,7 @@ public static partial class RuntimeSafetyTests
         CheckMemoryAlertRecovery(Check, Snapshot, now.UtcTicks);
         CheckMuMuIdentity(Check, now);
         CheckLimitCoverage(Check);
+        CheckDiskTemperatureFallback(Check, now);
         CheckCommitGrowth(Check, now.UtcTicks);
         CheckCpuTemperature(Check, now);
         return assertions;
@@ -347,6 +348,22 @@ public static partial class RuntimeSafetyTests
         check(valueRecovered.RecoveredMemoryAlerts.Count == 0, "进程一次回落保留活动通知");
         valueRecovered.Evaluate(Sample(40, 7), 60);
         check(valueRecovered.RecoveredMemoryAlerts.Single().Recovered, "进程连续两次回落撤回通知");
+    }
+
+    static void CheckDiskTemperatureFallback(Action<bool, string> check, DateTimeOffset now)
+    {
+        var native = new Dictionary<string, MetricValue>
+        {
+            ["disk_temp_c"] = new("disk_temp_c", 43, "°C", "PhysicalDrive1"),
+            ["disk_1_temp_c"] = new("disk_1_temp_c", 43, "°C", "PhysicalDrive1"),
+            ["disk_0_temp_c"] = new("disk_0_temp_c", null, "°C", "PhysicalDrive0", "unavailable"),
+        };
+        var cool = StorageReliabilityTemperature.Supplement(native, new() { [0] = 38, [1] = 60, [9] = 70 }, now);
+        check(cool.Count == 1 && cool["disk_0_temp_c"] is { Value: 38, Label: "PhysicalDrive0", State: "ok" },
+            "备用盘温只补本轮存在的缺数盘，保留更热的原生读数");
+        var hot = StorageReliabilityTemperature.Supplement(native, new() { [0] = 48 }, now);
+        check(hot["disk_temp_c"] is { Value: 48, Label: "PhysicalDrive0" }, "备用盘温参与最高盘温和来源计算");
+        check(StorageReliabilityTemperature.Supplement(native, [], now).Count == 0, "备用接口缺数不发布空值覆盖正常读数");
     }
 
     static void CheckLimitCoverage(Action<bool, string> check)
@@ -486,6 +503,22 @@ public static partial class RuntimeSafetyTests
             check(CoreTempSensor.Read(sessionName, globalName) == 60, "会话扩展温度损坏时回退至会话旧映射");
         using var sessionEx = Publish(sessionName + "Ex", 65);
         check(CoreTempSensor.Read(sessionName, globalName) == 65, "会话扩展映射优先于所有回退来源");
+
+        var driverChecks = 0;
+        using var sharedSensor = new CpuTemperatureSensor(() => CoreTempSensor.Read(sessionName, globalName),
+            () => { driverChecks++; return false; });
+        var shared = sharedSensor.ReadAsync(CancellationToken.None).GetAwaiter().GetResult();
+        check(shared.Value == 65 && shared.Label == CoreTempSensor.Source && driverChecks == 0,
+            "共享温度有效时应保留真实来源并跳过驱动探测");
+        using var noDriver = new CpuTemperatureSensor(() => null, () => false);
+        check(noDriver.ReadAsync(CancellationToken.None).GetAwaiter().GetResult() is
+            { Value: null, Label: null, State: "unavailable" }, "缺少共享源和驱动时保持未知");
+        var package = CpuTemperatureSensor.SelectPackage([("CCD1 (Tdie)", 92), ("Core (Tctl/Tdie)", 68.5f),
+            ("CPU Package", 55), ("CPU Package", float.NaN), ("CPU Package", 165)]);
+        check(package is { Value: 68.5, Label: "LibreHardwareMonitor · Core (Tctl/Tdie)", State: "ok" },
+            "只取有效封装温度，多路取最热，并标明真实测点");
+        check(CpuTemperatureSensor.SelectPackage([("CCD1 (Tdie)", 68), ("Core (Tctl/Tdie)", 0)]) is
+            { Value: null, State: "unavailable" }, "驱动未读到封装温度时不能用零值或芯粒代替");
 
         using var slowMetrics = new SlowMetrics(new());
         check(slowMetrics.Snapshot(now)[CoreTempSensor.MetricName] is { Value: null, Unit: "°C", State: "not_sampled" },

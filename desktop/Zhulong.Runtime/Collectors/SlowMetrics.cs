@@ -15,6 +15,7 @@ internal sealed class SlowMetrics(RuntimeSettings settings) : IDisposable
     static readonly string[] DiskKeys = ["io_read_mb_s", "io_write_mb_s", "disk_total_gb", "disk_free_gb", "disk_used_percent", "disk_temp_c"];
     static readonly string[] PingKeys = ["ping_gw_ms", "ping_net_ms", "ping_jitter_ms"];
     readonly object gate = new();
+    readonly CpuTemperatureSensor cpuSensor = new();
     readonly SemaphoreSlim running = new(1, 1);
     readonly CancellationTokenSource stopping = new();
     readonly Dictionary<string, MetricValue> values = new();
@@ -22,7 +23,8 @@ internal sealed class SlowMetrics(RuntimeSettings settings) : IDisposable
     int disposed;
     readonly Queue<double> pings = new();
     readonly Dictionary<int, DiskCounter> previousDisks = new();
-    Task<Dictionary<string, MetricValue>>? diskTask;
+    Task<(Dictionary<string, MetricValue> Metrics, List<int> MissingTemperatures)>? diskTask;
+    Task<Dictionary<int, short>>? diskReliabilityTask;
     long? missingGpuAt;
     uint readableDisks;
     internal uint ReadableDisks => Volatile.Read(ref readableDisks);
@@ -34,7 +36,7 @@ internal sealed class SlowMetrics(RuntimeSettings settings) : IDisposable
             var snapshot = new Dictionary<string, MetricValue>(values);
             foreach (var key in GpuKeys.Concat(DiskKeys).Concat(PingKeys))
                 snapshot.TryAdd(key, new MetricValue(key, null, Unit(key), State: "not_sampled"));
-            snapshot.TryAdd(CoreTempSensor.MetricName, new(CoreTempSensor.MetricName, null, "°C", CoreTempSensor.Source, "not_sampled"));
+            snapshot.TryAdd(CoreTempSensor.MetricName, new(CoreTempSensor.MetricName, null, "°C", State: "not_sampled"));
             foreach (var (key, value) in snapshot.ToArray())
                 if (value.Value.HasValue && value.SampledAt is { } time && refreshedAt.TryGetValue(key, out var refreshed) && Stopwatch.GetElapsedTime(refreshed).TotalSeconds > 180)
                     snapshot[key] = value with { Value = null, State = "stale" };
@@ -49,12 +51,14 @@ internal sealed class SlowMetrics(RuntimeSettings settings) : IDisposable
         try
         {
             // 60秒节拍只由宿主持有；此处仅防重叠，不能按启动时刻再次限频。
-            var cpuTemperature = CoreTempSensor.Read();
-            Publish(new() { [CoreTempSensor.MetricName] = new(CoreTempSensor.MetricName, cpuTemperature,
-                "°C", CoreTempSensor.Source, cpuTemperature.HasValue ? "ok" : "unavailable", DateTimeOffset.UtcNow) });
-            await Task.WhenAll(GpuAsync(token), PingAsync(token), DisksAsync(token));
+            await Task.WhenAll(CpuAsync(token), GpuAsync(token), PingAsync(token), DisksAsync(token));
         }
         finally { running.Release(); }
+    }
+    async Task CpuAsync(CancellationToken token)
+    {
+        var sample = await cpuSensor.ReadAsync(token);
+        Publish(new() { [CoreTempSensor.MetricName] = sample });
     }
     void Publish(Dictionary<string, MetricValue> update, bool replaceDiskTemperatures = false)
     {
@@ -163,17 +167,36 @@ internal sealed class SlowMetrics(RuntimeSettings settings) : IDisposable
 
     async Task DisksAsync(CancellationToken token)
     {
-        if (diskTask is null || diskTask.IsCompleted) diskTask = Task.Run(() => ReadDisks(token), token);
-        try { Publish(await diskTask.WaitAsync(TimeSpan.FromSeconds(3), token), replaceDiskTemperatures: true); }
+        if (diskTask is { IsCompleted: false })
+        {
+            Publish(Unknown(DiskKeys, "timeout"), replaceDiskTemperatures: true);
+            return;
+        }
+        diskTask = Task.Run(() => ReadDisks(token), token);
+        try
+        {
+            var (metrics, missing) = await diskTask.WaitAsync(TimeSpan.FromSeconds(3), token);
+            Publish(metrics, replaceDiskTemperatures: true);
+            if (missing.Count == 0 || diskReliabilityTask is { IsCompleted: false }) return;
+            diskReliabilityTask = Task.Run(() => StorageReliabilityTemperature.Read(missing), token);
+            // 备用查询单独限时；卡住时保留已有盘温和吞吐，不再叠加新查询。
+            try
+            {
+                var readings = await diskReliabilityTask.WaitAsync(TimeSpan.FromSeconds(2), token);
+                Publish(StorageReliabilityTemperature.Supplement(metrics, readings, DateTimeOffset.UtcNow));
+            }
+            catch (TimeoutException) { }
+        }
         catch (TimeoutException) { Publish(Unknown(DiskKeys, "timeout"), replaceDiskTemperatures: true); }
         catch (IOException) { Publish(Unknown(DiskKeys, "unavailable"), replaceDiskTemperatures: true); }
         catch (UnauthorizedAccessException) { Publish(Unknown(DiskKeys, "unavailable"), replaceDiskTemperatures: true); }
     }
-    Dictionary<string, MetricValue> ReadDisks(CancellationToken token)
+    (Dictionary<string, MetricValue>, List<int>) ReadDisks(CancellationToken token)
     {
         var now = DateTimeOffset.UtcNow;
         var ticks = Stopwatch.GetTimestamp();
         var update = Unknown(DiskKeys, "unavailable");
+        var missingTemperatures = new List<int>();
         double read = 0, write = 0, busiestRate = -1;
         string? busiest = null;
         var available = false;
@@ -192,6 +215,7 @@ internal sealed class SlowMetrics(RuntimeSettings settings) : IDisposable
                 var name = "PhysicalDrive" + disk;
                 var sampledAt = DateTimeOffset.UtcNow;
                 SystemMonitor.Put(update, sampledAt, $"disk_{disk}_temp_c", temperature, "°C", name);
+                if (!temperature.HasValue) missingTemperatures.Add(disk);
                 if (temperature.HasValue && (!hottest.HasValue || temperature.Value > hottest.Value))
                 {
                     hottest = temperature;
@@ -242,12 +266,13 @@ internal sealed class SlowMetrics(RuntimeSettings settings) : IDisposable
         SystemMonitor.Put(update, now, "disk_total_gb", total > 0 ? total : null, "GB", "固定本地卷合计");
         SystemMonitor.Put(update, now, "disk_free_gb", total > 0 ? free : null, "GB", "固定本地卷合计");
         SystemMonitor.Put(update, now, "disk_used_percent", maximum >= 0 ? maximum : null, "%", fullest);
-        return update;
+        return (update, missingTemperatures);
     }
     public void Dispose()
     {
         if (Interlocked.Exchange(ref disposed, 1) != 0) return;
         stopping.Cancel(); stopping.Dispose();
+        cpuSensor.Dispose();
     }
     record DiskCounter(long Read, long Write, long Time);
 }
