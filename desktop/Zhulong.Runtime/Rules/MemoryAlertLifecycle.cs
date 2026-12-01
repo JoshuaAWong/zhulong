@@ -16,17 +16,19 @@ internal sealed class MemoryAlertLifecycle(RuntimeSettings settings)
     readonly Dictionary<string, Activity> active = new();
     internal IReadOnlyList<MemoryAlertNotice> Recoveries { get; private set; } = [];
     internal IReadOnlyList<MemoryAlertNotice> Current { get; private set; } = [];
+    internal bool CpuActive => active.ContainsKey("cpu");
     internal IReadOnlySet<int> ProcessIds => active.Values.Select(value => value.Alert.Pid).OfType<int>().ToHashSet();
 
     internal static string? Key(AlertDecision alert) => alert switch
     {
+        { Rule: "cpu_high" } => "cpu",
         { Rule: "commit_high" } => "commit",
         { Rule: "anomaly_leak" or "watch_commit", Pid: int pid, CreatedTicks: long created } =>
             FormattableString.Invariant($"{alert.Rule}:{pid}:{created}"),
         _ => null
     };
 
-    internal void Observe(SystemSnapshot snapshot, IReadOnlyList<ProcessRow> rows, IReadOnlyList<ProcessRow> anomalies,
+    internal void Observe(SystemSnapshot snapshot, double? cpu, IReadOnlyList<ProcessRow> rows, IReadOnlyList<ProcessRow> anomalies,
         IReadOnlyList<AlertDecision> decisions, Func<int, long, bool>? hasExited)
     {
         var readings = rows.ToDictionary(row => row.Pid);
@@ -44,7 +46,8 @@ internal sealed class MemoryAlertLifecycle(RuntimeSettings settings)
         foreach (var (key, state) in active)
         {
             var alert = state.Alert;
-            var value = snapshot.CommitPercent;
+            var cpuAlert = alert.Rule == "cpu_high";
+            var value = cpuAlert ? cpu : snapshot.CommitPercent;
             bool? healthy;
             bool exited = false;
             if (alert.Pid is int pid && alert.CreatedTicks is long created)
@@ -59,7 +62,7 @@ internal sealed class MemoryAlertLifecycle(RuntimeSettings settings)
                         Actions.SafetyPolicy.Normalize(policy.Name) == Actions.SafetyPolicy.Normalize(alert.Target ?? "")) is { } watch &&
                       value < watch.MaxCommitGb;
             }
-            else healthy = value is double commit ? commit <= settings.Alerts.CommitExit : null;
+            else healthy = value is double load ? load <= (cpuAlert ? settings.Alerts.CpuExit : settings.Alerts.CommitExit) : null;
 
             if (value is double observed) state.Peak = Math.Max(state.Peak, observed);
             state.HealthySamples = healthy == true ? state.HealthySamples + 1 : 0;
@@ -73,7 +76,8 @@ internal sealed class MemoryAlertLifecycle(RuntimeSettings settings)
             }
             else if (healthy == false)
             {
-                var text = alert.Pid.HasValue ? $"{alert.ProcessName}仍处于异常状态，当前 {value:F1}{unit}，峰值 {state.Peak:F1}{unit}。"
+                var text = cpuAlert ? RuleEngine.DescribeCpuSample(snapshot) + $"本轮峰值 {state.Peak:F1}%。"
+                    : alert.Pid.HasValue ? $"{alert.ProcessName}仍处于异常状态，当前 {value:F1}{unit}，峰值 {state.Peak:F1}{unit}。"
                     : $"提交内存仍处于告警状态，当前 {value:F1}{unit}，峰值 {state.Peak:F1}{unit}。";
                 current.Add(new(key, new(snapshot.Timestamp, alert.Title, text, alert.Level, "alert", alert.ProcessName)));
             }

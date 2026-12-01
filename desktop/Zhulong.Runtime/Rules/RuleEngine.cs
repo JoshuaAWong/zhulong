@@ -12,6 +12,7 @@ public sealed class RuleEngine(RuntimeSettings settings)
     readonly Dictionary<string, List<Point>> histories = [];
     readonly Dictionary<string, double> redlineNotified = [];
     readonly Dictionary<string, double> lastSeen = [];
+    double? lastCpuSample, cpuHighSince;
     readonly MemoryAlertLifecycle memoryAlerts = new(settings);
 
     internal IReadOnlySet<int> MemoryAlertProcessIds => memoryAlerts.ProcessIds;
@@ -23,6 +24,18 @@ public sealed class RuleEngine(RuntimeSettings settings)
         var output = new List<AlertDecision>();
         if (Check("commit_high", snapshot.CommitPercent >= settings.Alerts.CommitEnter, snapshot.CommitPercent, settings.Alerts.CommitSeconds, monotonicSeconds, true))
             output.Add(new("commit_high", "提交内存水位持续偏高", DescribeCommitAlert(snapshot), "warning"));
+        // CPU 是两次计数器的差分。休眠或采样中断后的首个数值不能代表一个正常采样间隔。
+        var continuous = lastCpuSample is not double prior || (monotonicSeconds > prior && monotonicSeconds - prior <= settings.SampleSeconds * 1.75);
+        var cpu = continuous && snapshot.CpuPercent is >= 0 and <= 100 ? snapshot.CpuPercent : null;
+        lastCpuSample = monotonicSeconds;
+        if (cpu >= settings.Alerts.CpuEnter && !memoryAlerts.CpuActive)
+        {
+            cpuHighSince ??= monotonicSeconds;
+            if (monotonicSeconds - cpuHighSince.Value >= settings.Alerts.CpuSeconds)
+                output.Add(new("cpu_high", "整机 CPU 持续高负载", $"整机 CPU 已连续 {settings.Alerts.CpuSeconds} 秒达到 {settings.Alerts.CpuEnter:G}% 提醒线。" +
+                    DescribeCpuSample(snapshot), "warning"));
+        }
+        else cpuHighSince = null;
         var maximum = Metric(snapshot, "cpu_max_core", "cpu.cpu_max_core", "cpu.max_core");
         bool? singleCore = maximum.HasValue && snapshot.CpuPercent.HasValue ? maximum >= settings.Alerts.SingleCoreEnter && snapshot.CpuPercent < settings.Alerts.SingleCoreAverageBelow : null;
         if (Check("single_core_hot", singleCore, maximum, settings.Alerts.SingleCoreSeconds, monotonicSeconds))
@@ -83,9 +96,17 @@ public sealed class RuleEngine(RuntimeSettings settings)
         }
         foreach (var key in lastSeen.Where(pair => monotonicSeconds - pair.Value > 1800).Select(pair => pair.Key).ToArray())
         { lastSeen.Remove(key); histories.Remove(key); redlineNotified.Remove(key); windows.Remove("leak:" + key); }
-        memoryAlerts.Observe(snapshot, rows, anomalies, output, hasExited);
+        memoryAlerts.Observe(snapshot, cpu, rows, anomalies, output, hasExited);
         if (memoryAlerts.Recoveries.Any(notice => notice.Key == "commit")) windows.Remove("commit_high");
         return output;
+    }
+
+    internal static string DescribeCpuSample(SystemSnapshot snapshot)
+    {
+        var top = (snapshot.ProcessMetrics ?? snapshot.Processes).Where(row => row.CpuPercent is > 0 and <= 100)
+            .OrderByDescending(row => row.CpuPercent).Take(3).Select(row => $"{row.Name}（PID {row.Pid}）{row.CpuPercent:F1}%");
+        var ranking = string.Join("、", top);
+        return $"当前整机 {snapshot.CpuPercent:F1}%。" + (ranking.Length == 0 ? "本次缺少有效进程读数。" : $"本次采样占整机 CPU 较高的进程：{ranking}。");
     }
 
     string DescribeCommitAlert(SystemSnapshot snapshot)

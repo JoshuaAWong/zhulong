@@ -116,6 +116,9 @@ internal sealed class SettingsWindow : Window
         Numeric(thresholds, "commitExit", "提交水位解除（%）", "须低于进入水位，形成迟滞以避免反复提醒。");
         Numeric(thresholds, "commitSeconds", "水位持续时长（秒）", "默认90秒。");
         Numeric(thresholds, "cooldown", "同规则冷却（秒）", "默认600秒。");
+        Numeric(thresholds, "cpuEnter", "整机 CPU 进入（%）", "达到此值并持续足够时间时提醒一次，默认70%。");
+        Numeric(thresholds, "cpuExit", "整机 CPU 解除（%）", "连续两次采样不高于此值后撤回，默认60%。");
+        Numeric(thresholds, "cpuSeconds", "整机 CPU 持续时长（秒）", "默认90秒。");
         Numeric(thresholds, "coreEnter", "单核饱和水位（%）", "最忙逻辑核的占用率，默认95%。");
         Numeric(thresholds, "coreAverage", "整机占用低于（%）", "与单核条件同时满足，默认70%。");
         Numeric(thresholds, "coreSeconds", "单核持续时长（秒）", "默认90秒。");
@@ -182,6 +185,7 @@ internal sealed class SettingsWindow : Window
         Set("sample", value.SampleSeconds); Set("retention", value.RetentionDays);
         Set("commitEnter", value.Alerts.CommitEnter); Set("commitExit", value.Alerts.CommitExit);
         Set("commitSeconds", value.Alerts.CommitSeconds); Set("cooldown", value.Alerts.CooldownSeconds);
+        Set("cpuEnter", value.Alerts.CpuEnter); Set("cpuExit", value.Alerts.CpuExit); Set("cpuSeconds", value.Alerts.CpuSeconds);
         Set("coreEnter", value.Alerts.SingleCoreEnter); Set("coreAverage", value.Alerts.SingleCoreAverageBelow);
         Set("coreSeconds", value.Alerts.SingleCoreSeconds); Set("trimPressure", value.TrimPressurePercent);
         notifications.IsChecked = value.Notifications; pingEnabled.IsChecked = value.PingEnabled; pingHost.Text = value.PingHost;
@@ -203,7 +207,8 @@ internal sealed class SettingsWindow : Window
         value.ShowResourceDockOnStartup = showDockAtStartup.IsChecked == true;
         value.CommitLimitsEnabled = commitLimits.IsChecked == true;
         value.Alerts = new AlertPolicy(Number("commitEnter", "进入水位"), Number("commitExit", "解除水位"), Integer("commitSeconds", "水位持续时长"),
-            Integer("cooldown", "规则冷却"), Number("coreEnter", "单核水位"), Number("coreAverage", "整机水位"), Integer("coreSeconds", "单核持续时长"));
+            Integer("cooldown", "规则冷却"), Number("coreEnter", "单核水位"), Number("coreAverage", "整机水位"), Integer("coreSeconds", "单核持续时长"),
+            Number("cpuEnter", "整机CPU进入水位"), Number("cpuExit", "整机CPU解除水位"), Integer("cpuSeconds", "整机CPU持续时长"));
         value.TrimPressurePercent = Number("trimPressure", "整理压力门槛");
         SettingsStore.Validate(value); return value;
     }
@@ -266,7 +271,7 @@ internal sealed class SettingsWindow : Window
         {
             SampleSeconds = 45, RetentionDays = 60, Notifications = false, PingEnabled = false, PingHost = "1.1.1.1", ShowResourceDockOnStartup = false,
             AutomaticActions = true, ThrottleEnabled = true, MemoryTrimEnabled = true, TrimPressurePercent = 72,
-            Alerts = new AlertPolicy(88, 75, 120, 900, 96, 65, 180),
+            Alerts = new AlertPolicy(88, 75, 120, 900, 96, 65, 180, 82, 66, 150),
             WatchProcesses = [new("example.exe", 22, 120, 3, @"D:\工具\launcher")],
             TrimProcesses = [new("example.exe", 3, 600, 2, @"D:\工具\launcher")],
             RestartServiceRules = [new("ExampleService", ["example.exe"], 2)],
@@ -277,6 +282,9 @@ internal sealed class SettingsWindow : Window
         Check(!roundTrip.Notifications && !roundTrip.PingEnabled && roundTrip.PingHost == "1.1.1.1", "通知网络设置未保留");
         Check(roundTrip.AutomaticActions && roundTrip.ThrottleEnabled && roundTrip.MemoryTrimEnabled, "开关未保留");
         Check(Parse("{}").ShowResourceDockOnStartup && !roundTrip.ShowResourceDockOnStartup, "旧配置默认显示挂件，已保存的隐藏状态应保留");
+        var legacy = Parse("""{"Alerts":{"CooldownSeconds":3600,"SingleCoreAverageBelow":65}}""").Alerts;
+        Check(legacy is { CpuEnter: 70, CpuExit: 60, CpuSeconds: 90, CooldownSeconds: 3600, SingleCoreAverageBelow: 65 },
+            "旧配置保留既有阈值并采用整机CPU默认值");
         Check(roundTrip.Alerts == original.Alerts && roundTrip.TrimPressurePercent == 72, "告警或压力门槛丢失");
         Check(roundTrip.WatchProcesses[0].MaxCommitGb == 22 && roundTrip.WatchProcesses[0].PathContains == @"D:\工具\launcher", "高级路径策略丢失");
         Check(roundTrip.TrimProcesses[0].MinWorkingSetGb == 3 && roundTrip.TrimProcesses[0].MinAgeSeconds == 600, "整理独立策略丢失");

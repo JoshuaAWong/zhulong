@@ -51,7 +51,8 @@ public sealed record TrimPolicy(string Name, double MinWorkingSetGb = 2, int Min
     int MaxTrimsPerTenMinutes = 1, string? PathContains = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? ManualMinWorkingSetMiB = null);
 public sealed record AlertPolicy(double CommitEnter = 85, double CommitExit = 80, int CommitSeconds = 90,
-    int CooldownSeconds = 600, double SingleCoreEnter = 95, double SingleCoreAverageBelow = 70, int SingleCoreSeconds = 90);
+    int CooldownSeconds = 600, double SingleCoreEnter = 95, double SingleCoreAverageBelow = 70, int SingleCoreSeconds = 90,
+    double CpuEnter = 70, double CpuExit = 60, int CpuSeconds = 90);
 public sealed record ServicePolicy(string Name, IReadOnlyList<string> TriggerProcesses, int MaxRestartsPerHour = 1);
 public sealed record ThrottlePolicy(string Name, int Cores = 2, string Priority = "below_normal",
     string Mode = "spread", IReadOnlyList<int>? CpuIndices = null);

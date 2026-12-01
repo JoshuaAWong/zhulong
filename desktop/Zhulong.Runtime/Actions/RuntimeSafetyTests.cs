@@ -295,12 +295,45 @@ public static partial class RuntimeSafetyTests
         Check(warningRules.Evaluate(Snapshot(40, core: 10), 0).Single().SuggestedAction is null,
             "仅告警的进程水位事件不生成终止建议");
         CheckMemoryAlertRecovery(Check, Snapshot, now.UtcTicks);
+        CheckCpuLoadAlert(Check, Snapshot(40, core: 10));
         CheckMuMuIdentity(Check, now);
         CheckLimitCoverage(Check);
         CheckDiskTemperatureFallback(Check, now);
         CheckCommitGrowth(Check, now.UtcTicks);
         CheckCpuTemperature(Check, now);
         return assertions;
+    }
+
+    static void CheckCpuLoadAlert(Action<bool, string> check, SystemSnapshot sample)
+    {
+        var engine = new RuleEngine(new RuntimeSettings { WatchProcesses = [] });
+        var rows = new List<ProcessRow> { new(11, "slow.exe", 1, 4), new(12, "test.exe", 1, 32),
+            new(13, "render.exe", 1, 15), new(14, "missing.exe", 1, null), new(15, "small.exe", 1, 1) };
+        IReadOnlyList<AlertDecision> At(double seconds, double? cpu) => engine.Evaluate(sample with { CpuPercent = cpu, ProcessMetrics = rows }, seconds);
+        check(At(0,70).Count == 0 && At(30,80).Count == 0 && At(60,null).Count == 0 &&
+            At(90,80).Count == 0 && At(3600,90).Count == 0, "短峰、缺测和睡眠间隔不累计为高负载");
+        check(At(3630,70).Count == 0 && At(3660,80).Count == 0 && At(3690,82).Count == 0, "整机连续采样未满90秒不提醒");
+        var notice = At(3720,85).Single();
+        check(notice.Rule == "cpu_high" && notice.SuggestedAction is null && notice.Text.Contains($"{85:F1}%") &&
+            notice.Text.IndexOf("test.exe", StringComparison.Ordinal) >= 0 && notice.Text.IndexOf("render.exe", StringComparison.Ordinal) > notice.Text.IndexOf("test.exe", StringComparison.Ordinal) &&
+            notice.Text.Contains("slow.exe") && !notice.Text.Contains("small.exe") && !notice.Text.Contains("missing.exe"),
+            "整机高载只提醒，正文保留当前整机与前三可读进程证据");
+        var key = engine.CurrentMemoryAlerts.Single().Key;
+        var repeats = 0;
+        for (var at = 3750; at <= 4440; at += 30) repeats += At(at,95).Count;
+        check(repeats == 0, "持续高载超过冷却期也不重复提醒");
+        At(4470,65);
+        check(engine.CurrentMemoryAlerts.Single().Key == key, "处于迟滞区仍使用同一活动通知");
+        At(4500,60); At(4530,null); At(4560,59);
+        check(engine.RecoveredMemoryAlerts.Count == 0, "缺测打断CPU恢复计数");
+        At(4800,59); At(4830,60);
+        check(engine.RecoveredMemoryAlerts.Count == 0, "休眠前后采样不得拼作两次低负载");
+        At(4860,60);
+        var recovery = engine.RecoveredMemoryAlerts.Single();
+        check(recovery.Key == key && recovery.Recovered && recovery.Event.Text.Contains("95") && engine.CurrentMemoryAlerts.Count == 0,
+            "连续两次回落后撤回同一条CPU通知并记录峰值");
+        check(At(4890,75).Count == 0 && At(4920,75).Count == 0 && At(4950,75).Count == 0 && At(4980,75).Single().Rule == "cpu_high",
+            "恢复后再次满足持续窗口才发出下一轮提醒");
     }
 
     static void CheckMemoryAlertRecovery(Action<bool, string> check,

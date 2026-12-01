@@ -69,6 +69,9 @@ public sealed class SettingsStore(string directory)
         var alerts=value.Alerts;
         if(alerts is null||!double.IsFinite(alerts.CommitEnter)||!double.IsFinite(alerts.CommitExit)||alerts.CommitExit<0||alerts.CommitEnter>100||alerts.CommitEnter<=alerts.CommitExit||alerts.CommitSeconds<5||alerts.CooldownSeconds<60||!double.IsFinite(alerts.SingleCoreEnter)||alerts.SingleCoreEnter is <1 or >100||!double.IsFinite(alerts.SingleCoreAverageBelow)||alerts.SingleCoreAverageBelow is <1 or >100||alerts.SingleCoreSeconds<5||!double.IsFinite(value.TrimPressurePercent)||value.TrimPressurePercent is <1 or >100)
             throw new ArgumentException("告警水位、迟滞、持续时长、冷却或整理压力门槛无效。");
+        if (!double.IsFinite(alerts.CpuEnter) || !double.IsFinite(alerts.CpuExit) || alerts.CpuExit < 0 ||
+            alerts.CpuEnter > 100 || alerts.CpuEnter <= alerts.CpuExit || alerts.CpuSeconds < 5)
+            throw new ArgumentException("整机 CPU 进入水位须高于解除水位，两者为 0–100%，持续时间至少 5 秒。");
         if(value.WatchProcesses.Select(p=>p.Name).Concat(value.TrimProcesses.Select(p=>p.Name)).Concat(value.AutoKill).Concat(value.ThrottleRules.Select(p=>p.Name)).Any(Zhulong.Runtime.Actions.SafetyPolicy.NameBlocked))
             throw new ArgumentException("安全软件、系统关键进程和烛龙自身不能进入处置或限流白名单。");
         if (value.ThrottleRules.Any(p => string.IsNullOrWhiteSpace(p.Name) || p.Cores < 1 || p.Mode is not ("spread" or "tail" or "explicit") || p.Mode=="explicit"&&(p.CpuIndices is null||p.CpuIndices.Count is <1 or >64||p.CpuIndices.Any(i=>i is <0 or >63)) || p.Priority is not ("below_normal" or "normal")))
