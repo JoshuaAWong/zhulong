@@ -1,5 +1,6 @@
 using LibreHardwareMonitor.Hardware;
 using LibreHardwareMonitor.PawnIo;
+using System.Diagnostics;
 using Zhulong.Core;
 
 namespace Zhulong.Runtime.Collectors;
@@ -7,10 +8,13 @@ namespace Zhulong.Runtime.Collectors;
 internal sealed class CpuTemperatureSensor : IDisposable
 {
     readonly object gate = new();
+    readonly object hardwareGate = new();
     readonly Func<double?> readCoreTemp;
     readonly Func<bool> hasDriver;
     Computer? computer;
     Task<MetricValue>? pending;
+    Task<MetricValue[]>? boardRead;
+    long boardStarted;
     bool disposed;
 
     internal CpuTemperatureSensor() : this(CoreTempSensor.Read, () => PawnIo.IsInstalled) { }
@@ -43,20 +47,34 @@ internal sealed class CpuTemperatureSensor : IDisposable
 
     MetricValue ReadPackage()
     {
+        // 主板首次枚举可能稍慢。CPU 慢采最多短暂等待，不排队累积。
+        if (!Monitor.TryEnter(hardwareGate, TimeSpan.FromMilliseconds(500))) return Result(state: "timeout");
+        try { return ReadPackageLocked(); }
+        finally { Monitor.Exit(hardwareGate); }
+    }
+
+    Computer OpenComputer()
+    {
         if (computer is null)
         {
             var opened = new Computer();
             try
             {
                 opened.Open();
-                opened.IsCpuEnabled = true;
                 computer = opened;
             }
             catch { opened.Close(); throw; }
         }
+        return computer;
+    }
+
+    MetricValue ReadPackageLocked()
+    {
+        var source = OpenComputer();
+        source.IsCpuEnabled = true;
         IEnumerable<(string Name, float? Value)> Temperatures()
         {
-            foreach (var cpu in computer.Hardware)
+            foreach (var cpu in source.Hardware.Where(device => device.HardwareType == HardwareType.Cpu))
             {
                 foreach (var sensor in cpu.Sensors)
                 {
@@ -71,6 +89,59 @@ internal sealed class CpuTemperatureSensor : IDisposable
             }
         }
         return SelectPackage(Temperatures());
+    }
+
+    internal async Task<MetricValue[]> ReadBoardAsync(CancellationToken token)
+    {
+        Task<MetricValue[]> read;
+        lock (gate)
+        {
+            if (disposed) return [];
+            if (boardRead is null || boardRead.IsCompleted && Stopwatch.GetElapsedTime(boardStarted) >= TimeSpan.FromMinutes(1))
+            {
+                boardStarted = Stopwatch.GetTimestamp();
+                boardRead = Task.Run(ReadBoard);
+            }
+            read = boardRead;
+        }
+        try { return await read.WaitAsync(TimeSpan.FromSeconds(3), token); }
+        catch (TimeoutException) { return [BoardStatus("timeout")]; }
+    }
+
+    static MetricValue BoardStatus(string state) =>
+        new("board_status_temp_c", null, "°C", "主板传感器", state, DateTimeOffset.UtcNow);
+
+    MetricValue[] ReadBoard()
+    {
+        try
+        {
+            if (!hasDriver()) return [BoardStatus("unavailable")];
+            lock (hardwareGate)
+            {
+                var source = OpenComputer();
+                source.IsMotherboardEnabled = true;
+                var values = new List<MetricValue>();
+                foreach (var board in source.Hardware.Where(device => device.HardwareType == HardwareType.Motherboard))
+                    ReadSensors(board);
+                return values.Count == 0 ? [BoardStatus("unavailable")] : values.ToArray();
+
+                void ReadSensors(IHardware device)
+                {
+                    foreach (var sensor in device.Sensors)
+                        if (sensor.SensorType == SensorType.Temperature) sensor.ResetMin();
+                    device.Update();
+                    foreach (var sensor in device.Sensors.Where(s => s.SensorType == SensorType.Temperature))
+                    {
+                        var value = sensor.Min.HasValue && sensor.Value is float v && float.IsFinite(v) ? (double?)v : null;
+                        var key = "board_" + sensor.Identifier.ToString().Trim('/').Replace('/', '_') + "_temp_c";
+                        values.Add(new(key, value, "°C", device.Name + " · " + sensor.Name,
+                            value.HasValue ? "ok" : "unavailable", DateTimeOffset.UtcNow));
+                    }
+                    foreach (var child in device.SubHardware) ReadSensors(child);
+                }
+            }
+        }
+        catch (Exception error) when (error is not OutOfMemoryException) { return [BoardStatus("unavailable")]; }
     }
 
     internal static MetricValue SelectPackage(IEnumerable<(string Name, float? Value)> sensors)
@@ -94,8 +165,9 @@ internal sealed class CpuTemperatureSensor : IDisposable
         {
             if (disposed) return;
             disposed = true;
-            if (pending is { IsCompleted: false })
-                _ = pending.ContinueWith(_ => computer?.Close(), TaskScheduler.Default);
+            if (pending is { IsCompleted: false } || boardRead is { IsCompleted: false })
+                _ = Task.WhenAll((Task?)pending ?? Task.CompletedTask, (Task?)boardRead ?? Task.CompletedTask)
+                    .ContinueWith(_ => computer?.Close(), TaskScheduler.Default);
             else computer?.Close();
         }
     }

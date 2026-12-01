@@ -28,6 +28,7 @@ internal sealed class SlowMetrics(RuntimeSettings settings) : IDisposable
     long? missingGpuAt;
     uint readableDisks;
     internal uint ReadableDisks => Volatile.Read(ref readableDisks);
+    internal Task<MetricValue[]> ReadBoardAsync(CancellationToken token) => cpuSensor.ReadBoardAsync(token);
 
     public Dictionary<string, MetricValue> Snapshot(DateTimeOffset now)
     {

@@ -682,9 +682,14 @@ internal sealed class ResourceDockWindow : Window
         memory.Text = Percent(memoryPercent);
         cpu.Text = Percent(cpuPercent);
         var temperature = sample?.Metrics?.GetValueOrDefault("cpu_temp_c");
-        cpuTemperature.Text = temperature is { State: "ok", Value: { } degrees } && double.IsFinite(degrees)
-            ? $"{degrees:0.#}°C" : "—";
-        cpuTemperature.ToolTip = temperature?.State switch
+        var sampledAt = temperature?.SampledAt ?? sample?.Timestamp;
+        var expired = sampledAt.HasValue && DateTimeOffset.UtcNow - sampledAt.Value > TimeSpan.FromMinutes(3);
+        var valid = !expired && temperature is { State: "ok", Value: { } degrees } && double.IsFinite(degrees);
+        var hot = valid && temperature!.Value >= temperature.HighTemperatureC;
+        cpuTemperature.Text = valid ? $"{temperature!.Value:0.#}°C" : "—";
+        cpuTemperature.Foreground = hot ? ProgressBrush : TextBrush;
+        cpuTemperature.ToolTip = hot ? $"高温 · {temperature!.Label}（提示线 {temperature.HighTemperatureC}°C）" :
+            (expired ? "stale" : temperature?.State) switch
         {
             null or "not_sampled" => "等待首次 CPU 温度采样。",
             "unavailable" => "未读到 CPU 温度。可检查 Core Temp 共享内存，或确认已安装 PawnIO 并重启烛龙。",
@@ -860,6 +865,12 @@ internal sealed class ResourceDockWindow : Window
                 Metrics: new() { ["cpu_temp_c"] = new("cpu_temp_c", 58, "°C", "CPU 测温") });
             dock.ApplySample(thermal);
             check(dock.cpuTemperature.Text == "58°C" && Equals(dock.cpuTemperature.ToolTip, "CPU 测温"), "挂件应显示采样到的 CPU 温度及来源");
+            thermal.Metrics!["cpu_temp_c"] = new("cpu_temp_c", 85, "°C", "CPU 测温");
+            dock.ApplySample(thermal);
+            check(dock.cpuTemperature.Foreground == ProgressBrush && dock.cpuTemperature.ToolTip!.ToString()!.Contains("高温"), "达到显示线时挂件须变红并注明高温");
+            thermal.Metrics["cpu_temp_c"] = thermal.Metrics["cpu_temp_c"] with { Value = 84.9 };
+            dock.ApplySample(thermal);
+            check(dock.cpuTemperature.Foreground == TextBrush, "温度回落后挂件须恢复常色");
             thermal.Metrics!["cpu_temp_c"] = new("cpu_temp_c", 58, "°C", State: "stale");
             dock.ApplySample(thermal);
             check(dock.cpuTemperature.Text == "—" && dock.cpuTemperature.ToolTip?.ToString()?.Contains("过期") == true,

@@ -146,6 +146,15 @@
   };
   const metric = name => latest?.metrics?.[name];
   const sampledAt = item => item?.sampledAt || latest?.timestamp;
+  function thermalReading(item, fallbackTime) {
+    const stamp = Date.parse(item?.sampledAt || fallbackTime);
+    const stale = item?.state === "stale" || Number.isFinite(stamp) && Date.now() - stamp > 180000;
+    const valid = !stale && (!item?.state || item.state === "ok") && Number.isFinite(item?.value) && Number.isFinite(stamp);
+    const hot = valid && Number.isFinite(item.highTemperatureC) && item.value >= item.highTemperatureC;
+    const state = stale ? "已过期" : valid ? (hot ? "高温" : "正常") : item?.state === "timeout" ? "读取超时" :
+      !item || item.state === "not_sampled" ? "等待读数" : "无可用读数";
+    return { valid, hot, state };
+  }
   function isOldSample(stamp) {
     const interval = Number.isFinite(health?.sampleSeconds) && health.sampleSeconds > 0 ? health.sampleSeconds : 30;
     return Number.isFinite(stamp) && Date.now() - stamp > Math.max(90, interval * 3) * 1000;
@@ -539,9 +548,56 @@
     if (!diskKeys.length) labels.push(["磁盘", "disk_temp_c"]);
     devices.replaceChildren(...labels.map(([label, key]) => {
       const item = node("span", undefined, "live-device-temperature");
+      item.classList.toggle("thermal-hot", thermalReading(metric(key), latest?.timestamp).hot);
       item.append(node("span", label), node("strong", metricText(key)));
       return item;
     }));
+  }
+
+  let thermalSnapshot = null, thermalRequest = null;
+  const showingTemperatures = () => !document.hidden && !$("#temperatures").hidden;
+  function renderTemperaturePage(snapshot) {
+    const metrics = snapshot?.metrics || {};
+    const entries = Object.entries(metrics);
+    let validCount = 0, hotCount = 0;
+    function card(title, item, source) {
+      const reading = thermalReading(item, snapshot?.timestamp);
+      if (reading.valid) validCount++;
+      if (reading.hot) hotCount++;
+      const article = node("article", undefined, "thermal-card");
+      article.classList.toggle("thermal-hot", reading.hot);
+      const header = node("div", undefined, "thermal-card-head");
+      header.append(node("h4", title), node("span", reading.state, "thermal-state"));
+      const value = node("strong", reading.valid ? number(item.value) : "—", "thermal-value");
+      if (reading.valid) value.append(node("small", "°C"));
+      article.append(header, value);
+      if (source) article.append(node("div", source, "thermal-source"));
+      const footer = node("div", undefined, "thermal-meta");
+      if (Number.isFinite(item?.highTemperatureC)) footer.append(node("span", "提示线 " + item.highTemperatureC + "°C"));
+      if (item?.sampledAt) footer.append(node("time", new Date(item.sampledAt).toLocaleTimeString("zh-CN", { hour12:false })));
+      article.append(footer);
+      return article;
+    }
+    $("#thermalCompute").replaceChildren(card("CPU", metrics.cpu_temp_c, metrics.cpu_temp_c?.label),
+      card("GPU", metrics.gpu_temp, metrics.gpu_temp?.label));
+    const disks = entries.filter(([key]) => /^disk_\d+_temp_c$/.test(key)).sort(([a], [b]) => a.localeCompare(b, "en", { numeric:true }));
+    $("#thermalDisks").replaceChildren(...(disks.length ? disks.map(([key, item]) => card("物理磁盘 " + key.split("_")[1], item, item.label)) :
+      [node("p", "尚无逐盘温度读数", "thermal-empty")]));
+    const probes = entries.filter(([key]) => key.startsWith("board_") && key.endsWith("_temp_c") && key !== "board_status_temp_c");
+    $("#thermalBoard").replaceChildren(...(probes.length ? probes.map(([, item]) => {
+      const [chip, ...parts] = (item.label || "主板测点").split(" · ");
+      const name = parts.join(" · ");
+      const generic = /^Temperature #(\d+)$/i.exec(name);
+      return card(generic ? "温度探头 " + generic[1] : name || chip, item, generic ? chip + " · 位置未标定" : name ? chip : "");
+    }) : [node("p", metrics.board_status_temp_c?.state === "timeout" ? "主板探头读取超时" :
+      thermalRequest && !thermalSnapshot ? "正在读取主板探头…" : "尚无可用的主板探头读数", "thermal-empty")]));
+    text("#thermalSummary", validCount ? validCount + " 个有效测点 · " + (hotCount ? hotCount + " 个高温" : "当前无高温") : "暂无有效温度读数");
+  }
+  function temperatureSnapshot() {
+    if (!thermalRequest) thermalRequest = request("snapshot", { metric:"temperatures" })
+      .then(value => { thermalSnapshot = value; if (showingTemperatures()) renderTemperaturePage(value); return value; })
+      .finally(() => { thermalRequest = null; });
+    return thermalRequest;
   }
   const healthNode = node("p", "后台状态待同步", "live-runtime-health");
   healthNode.setAttribute("role", "status");
@@ -1032,7 +1088,8 @@
     refreshing = true;
     const hours = eventHours;
     try {
-      const values = await Promise.allSettled([request("snapshot"), request("events", { hours }), request("actions"), request("health")]);
+      if (showingTemperatures()) renderTemperaturePage(thermalSnapshot || latest);
+      const values = await Promise.allSettled([showingTemperatures() ? temperatureSnapshot() : request("snapshot"), request("events", { hours }), request("actions"), request("health")]);
       if (document.hidden) return;
       if (values[3].status === "fulfilled") applyHealth(values[3].value);
       if (values[1].status === "fulfilled" && hours === eventHours) applyEvents(values[1].value);
@@ -1065,6 +1122,10 @@
     if (button?.dataset.page || button?.dataset.go) {
       if ((button.dataset.page || button.dataset.go) === "overview") { updateReadoutNumbers(); renderChart(); } else clearChartHover();
       if ((button.dataset.page || button.dataset.go) === "events") renderLimits();
+      if ((button.dataset.page || button.dataset.go) === "temperatures") {
+        if (token) temperatureSnapshot().catch(error => status("温度读取未完成：" + error.message));
+        renderTemperaturePage(thermalSnapshot || latest);
+      }
     }
     if (button?.dataset.page === "usage" || button?.dataset.go === "usage") { countdown(); if (!usage || Date.now() - lastUsageRead >= 60000) readUsage(); }
   });

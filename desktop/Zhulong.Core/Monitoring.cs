@@ -6,7 +6,19 @@ public sealed record ProcessRow(int Pid, string Name, double MemoryGb, double? C
     double? CommitGb = null, double? ReadMbS = null, double? WriteMbS = null,
     long? CreatedTicks = null, string? ExecutablePath = null);
 public sealed record MetricValue(string Name, double? Value, string Unit,
-    string? Label = null, string State = "ok", DateTimeOffset? SampledAt = null);
+    string? Label = null, string State = "ok", DateTimeOffset? SampledAt = null)
+{
+    // 仅作界面提示，未标定探头也只使用设备类别的显示线。
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? HighTemperatureC => Name switch
+    {
+        "cpu_temp_c" => 85,
+        "gpu_temp" => 83,
+        _ when Name.EndsWith("_temp_c", StringComparison.Ordinal) && Name.StartsWith("disk_", StringComparison.Ordinal) => 60,
+        _ when Name.EndsWith("_temp_c", StringComparison.Ordinal) && Name.StartsWith("board_", StringComparison.Ordinal) => 80,
+        _ => null
+    };
+}
 public sealed record LiveSystemReadout(DateTimeOffset Timestamp, double? CpuPercent,
     double? MemoryPercent, double? MemoryUsedGb, double? MemoryTotalGb);
 public sealed record LiveNetworkReadout(DateTimeOffset Timestamp,

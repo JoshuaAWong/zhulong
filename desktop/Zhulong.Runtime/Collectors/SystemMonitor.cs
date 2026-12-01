@@ -28,6 +28,7 @@ public sealed class SystemMonitor : IDisposable
     internal ManualTrimActivity.Snapshot ManualTrimIdleSnapshot =>
         manualTrimActivity.Read(Stopwatch.GetTimestamp());
     public Task CollectSlowAsync(CancellationToken cancellationToken) => slow.CollectAsync(cancellationToken);
+    internal Task<MetricValue[]> ReadBoardAsync(CancellationToken token) => slow.ReadBoardAsync(token);
     internal uint ReadableDisks => slow.ReadableDisks;
 
     public SystemSnapshot Collect(IReadOnlySet<int>? observedProcessIds = null)

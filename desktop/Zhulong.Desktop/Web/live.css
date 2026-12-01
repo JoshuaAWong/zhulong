@@ -399,3 +399,24 @@ html[data-usage-card] body>:not(.kimi-card-window) { display:none!important; }
 .kimi-card-window .live-quota-window>strong,.kimi-card-window .quota-ink { grid-column:1/-1; }
 .kimi-card-window .live-quota-window p { overflow-wrap:anywhere; }
 @media(max-width:440px){.kimi-card-window { padding:10px; }.kimi-periods :is(td,th) { font-size:11px; }.kimi-card-window .live-quota-window { display:block; }}
+#temperatures { --thermal-red:#a62d32; padding-bottom:16px; }
+[data-theme="dark"] #temperatures { --thermal-red:#ff9895; }
+.thermal-heading,.thermal-card-head,.thermal-meta { display:flex; justify-content:space-between; align-items:baseline; gap:8px; }
+.thermal-heading { padding:18px 0 12px; border-bottom:1px solid var(--line); }
+.thermal-heading h2 { margin:0; font:600 22px/1.4 var(--display); }
+.thermal-heading p,.thermal-empty { margin:0; font-size:12px; color:var(--muted); }
+.thermal-group { margin-top:16px; }
+.thermal-group h3 { margin:0 0 8px; color:var(--ink); font-size:14px; font-weight:600; }
+.thermal-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,185px),1fr)); gap:8px; }
+.thermal-card { display:flex; flex-direction:column; min-width:0; padding:14px 16px 10px; border:1px solid var(--line); border-radius:10px; background:var(--surface); color:var(--ink); }
+.thermal-card-head h4 { margin:0; font-size:13px; font-weight:600; overflow-wrap:anywhere; }
+.thermal-state,.thermal-source,.thermal-meta { font-size:11px; color:var(--muted); }
+.thermal-state { white-space:nowrap; }
+.thermal-value { margin:6px 0 3px; font:600 30px/1.2 var(--body,sans-serif); font-variant-numeric:tabular-nums; }
+.thermal-value small { margin-left:3px; font-size:14px; font-weight:400; }
+.thermal-source { overflow-wrap:anywhere; margin-bottom:5px; }
+.thermal-meta { margin-top:auto; padding-top:6px; font-variant-numeric:tabular-nums; }
+.thermal-card.thermal-hot { border-color:var(--thermal-red); background:color-mix(in srgb,var(--thermal-red) 9%,var(--surface)); }
+.thermal-hot :is(.thermal-value,.thermal-state) { color:var(--thermal-red); }
+.live-device-temperature.thermal-hot strong { color:#a62d32; }
+[data-theme="dark"] .live-device-temperature.thermal-hot strong { color:#ff9895; }

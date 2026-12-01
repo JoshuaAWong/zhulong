@@ -513,6 +513,12 @@ public static partial class RuntimeSafetyTests
         using var noDriver = new CpuTemperatureSensor(() => null, () => false);
         check(noDriver.ReadAsync(CancellationToken.None).GetAwaiter().GetResult() is
             { Value: null, Label: null, State: "unavailable" }, "缺少共享源和驱动时保持未知");
+        var boardChecks = 0;
+        using var board = new CpuTemperatureSensor(() => null, () => { Interlocked.Increment(ref boardChecks); return false; });
+        var boardReads = Task.WhenAll(board.ReadBoardAsync(CancellationToken.None),
+            board.ReadBoardAsync(CancellationToken.None)).GetAwaiter().GetResult();
+        check(boardChecks == 1 && boardReads.All(values => values is [{ Name: "board_status_temp_c", Value: null, State: "unavailable" }]) &&
+            boardReads[0][0].SampledAt == boardReads[1][0].SampledAt, "多个温度页面应复用同一次主板探测，缺驱动时显示未知");
         var package = CpuTemperatureSensor.SelectPackage([("CCD1 (Tdie)", 92), ("Core (Tctl/Tdie)", 68.5f),
             ("CPU Package", 55), ("CPU Package", float.NaN), ("CPU Package", 165)]);
         check(package is { Value: 68.5, Label: "LibreHardwareMonitor · Core (Tctl/Tdie)", State: "ok" },

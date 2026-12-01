@@ -276,7 +276,14 @@ public sealed class RuntimeHost : IDisposable
     {
         switch(api)
         {
-            case "snapshot":return Volatile.Read(ref latest);
+            case "snapshot":
+                var snapshot = Volatile.Read(ref latest);
+                if (metric != "temperatures" || snapshot is null) return snapshot;
+                var board = await monitor.ReadBoardAsync(stopped.Token).ConfigureAwait(false);
+                snapshot = Volatile.Read(ref latest) ?? snapshot;
+                var metrics = new Dictionary<string, MetricValue>(snapshot.Metrics ?? []);
+                foreach (var sensor in board) metrics[sensor.Name] = sensor;
+                return snapshot with { Metrics = metrics };
             case "history":
                 if(metric is null || (hours is not (24 or 168 or 720) && (hours!=1 || metric!=DesktopFrameMonitor.MetricName)))
                     throw new ArgumentException("不支持的历史查询。");

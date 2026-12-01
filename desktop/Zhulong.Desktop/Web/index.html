@@ -29,6 +29,7 @@
     <symbol id="dragon" viewBox="0 0 64 64"><path d="M34 9C49 10 56 21 56 33C56 47 46 56 32 56C18 56 8 47 8 33C8 21 15 11 27 9M24 10C22 6 24 2.5 28 2.5M28 10C28 6 31 3.5 34 4.5M23 10C23 13 26 15 30 14C33 13 34 10 32 8" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round"/><circle cx="27" cy="9.5" r="1.4" fill="currentColor"/><path d="M32 21C36 26 38 29 38 33C38 38 35 41 32 41C29 41 26 38 26 33C26 29 29 25 32 21Z" fill="currentColor"/></symbol>
     <symbol id="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></symbol>
     <symbol id="wave" viewBox="0 0 24 24"><path d="M2 13h4l3-8 5 15 3-7h5"/></symbol>
+    <symbol id="thermometer" viewBox="0 0 24 24"><path d="M9 13.6V5a3 3 0 0 1 6 0v8.6a5 5 0 1 1-6 0ZM12 8v9"/></symbol>
     <symbol id="book" viewBox="0 0 24 24"><path d="M3 4h6l3 2 3-2h6v15h-6l-3 2-3-2H3ZM12 6v15"/></symbol>
     <symbol id="bell" viewBox="0 0 24 24"><path d="M5 17h14l-2-4V9a5 5 0 0 0-10 0v4ZM10 21h4M12 2v2"/></symbol>
   </defs></svg>
@@ -48,6 +49,7 @@
     </header>
     <div class="concept-body"><div class="navigation-row"><nav class="tabs" aria-label="主导航">
       <button class="tab active" data-page="overview" aria-pressed="true"><svg class="icon"><use href="#wave"/></svg>系统总览</button>
+      <button class="tab" data-page="temperatures" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#thermometer"/></svg>设备温度</button>
       <button class="tab" data-page="usage" aria-pressed="false"><svg class="icon"><use href="#book"/></svg>AI 账本</button>
       <button class="tab" data-page="events" aria-pressed="false"><svg class="icon"><use href="#bell"/></svg>事件记录 <span class="tab-count">3</span></button>
     </nav><span class="sample-time">演示样本 14:32:00</span></div>
@@ -89,6 +91,12 @@
           <button class="all-events" data-go="events">全部事件 <span aria-hidden="true">›</span></button>
         </aside>
       </div>
+    </section>
+    <section id="temperatures" class="page" aria-labelledby="thermalTitle" hidden>
+      <header class="thermal-heading"><h2 id="thermalTitle">设备温度</h2><p id="thermalSummary" role="status">等待首次采样</p></header>
+      <div class="thermal-group"><h3>处理器与显卡</h3><div id="thermalCompute" class="thermal-grid"></div></div>
+      <div class="thermal-group"><h3>物理硬盘</h3><div id="thermalDisks" class="thermal-grid"></div></div>
+      <div class="thermal-group"><h3>主板传感器</h3><div id="thermalBoard" class="thermal-grid"></div></div>
     </section>
     <section id="usage" class="page" hidden>
       <div class="page-title"><div><p class="overline">用量与费用</p><h2>今日用量</h2><p>示例工具的本地日志统计，费用为估算值。</p></div><span class="seal-square">账</span></div>
