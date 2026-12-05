@@ -281,6 +281,8 @@ internal sealed class LocalPortal : IAsyncDisposable
             }
             using (var account = await Post("refresh-kimi-account", metric: "kimi-secondary").ConfigureAwait(false))
                 Check(account.StatusCode == HttpStatusCode.BadRequest, "浏览器入口只读 Kimi 额度缓存，账户刷新由主窗口发起");
+            using (var poll = await Post("poll-kimi-account", metric: "kimi-secondary").ConfigureAwait(false))
+                Check(poll.StatusCode == HttpStatusCode.BadRequest, "浏览器入口不得启动 Kimi 自动额度查询");
             using (var marker = await Post("action", endpoint: "api/action", metric: DataHub.MarkStallAction).ConfigureAwait(false))
             {
                 using var body = JsonDocument.Parse(await marker.Content.ReadAsStringAsync().ConfigureAwait(false));

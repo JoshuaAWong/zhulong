@@ -52,7 +52,7 @@ public sealed class RuntimeHost : IDisposable
     public void RefreshMemoryNotices() => Interlocked.Exchange(ref refreshMemoryNotices, 1);
     public event Action<LiveSystemReadout>? ReadoutChanged;
     public event Action<LiveNetworkReadout>? LiveNetworkChanged;
-    public RuntimeHost(string directory)
+    public RuntimeHost(string directory, Func<string, string, CancellationToken, Task<KimiSubscriptionReading>>? readKimiSubscription = null)
     {
         this.directory=directory;Directory.CreateDirectory(directory);
         desktopFrames.LongFrame += stallWindow.Frame;
@@ -62,7 +62,7 @@ public sealed class RuntimeHost : IDisposable
         { Record(new(DateTimeOffset.UtcNow,"处置 · "+result.Action,result.Target+" · "+result.Status+" · "+result.Detail,result.Status=="ok"?"info":"warning","action"));return Task.CompletedTask; });
         commitLimits = new(Settings, RecordCommitLimit);
         usage=new(Path.Combine(directory,"ai.db"));
-        additionalUsage=new(directory);
+        additionalUsage=new(directory, readSubscription: readKimiSubscription);
         foreach(var policy in Settings.TrimProcesses)
         {
             var minimum = policy.ManualMinWorkingSetMiB is { } manualMiB ? $"{manualMiB} MiB" : $"{policy.MinWorkingSetGb:F1} GiB";
@@ -291,8 +291,9 @@ public sealed class RuntimeHost : IDisposable
             case "events":return await Task.Run(()=>new {events=store.Events(hours)},stopped.Token);
             case "usage" when metric == "overview":return await usage.OverviewAsync(stopped.Token);
             case "usage" when metric == "kimi-card":
+            case "poll-kimi-account" when metric is "kimi-primary" or "kimi-secondary" || KimiWebAccounts.IsAccountId(metric):
             case "refresh-kimi-account" when metric is "kimi-primary" or "kimi-secondary" || KimiWebAccounts.IsAccountId(metric):
-                if (api == "refresh-kimi-account") await additionalUsage.RefreshAccountAsync(metric!, stopped.Token);
+                if (api != "usage") await additionalUsage.RefreshAccountAsync(metric!, stopped.Token, onlyIfDue: api == "poll-kimi-account");
                 var card = new JsonObject { ["provider_reports"] = JsonSerializer.SerializeToNode(additionalUsage.Report(kimiOnly: true)) };
                 PreserveTokenPrecision(card);
                 return JsonSerializer.SerializeToElement(card);
@@ -498,5 +499,12 @@ public sealed class RuntimeHost : IDisposable
         await usage.DisposeAsync().ConfigureAwait(false);
         await additionalUsage.DisposeAsync().ConfigureAwait(false);
     }
+    public async Task<KimiSubscriptionTarget?> GetKimiSubscriptionTargetAsync(string id)
+    {
+        if (id is not ("kimi-primary" or "kimi-secondary") && !KimiWebAccounts.IsAccountId(id)) return null;
+        if (!KimiWebAccounts.IsAccountId(id)) await additionalUsage.RefreshAccountAsync(id, stopped.Token, onlyIfDue: true).ConfigureAwait(false);
+        return additionalUsage.SubscriptionTarget(id);
+    }
+
     public void Dispose(){StopAsync().GetAwaiter().GetResult();monitor.Dispose();store.Dispose();throttleWorkflow.Dispose();stopped.Dispose();}
 }

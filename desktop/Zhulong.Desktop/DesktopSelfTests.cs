@@ -21,6 +21,12 @@ internal static class DesktopSelfTests
         try
         {
             var now = DateTimeOffset.UtcNow;
+            var monthReset = now.ToLocalTime().AddDays(19).ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture);
+            var monthly = KimiSubscriptionText.Parse(JsonSerializer.Serialize(new { state = "ok", used = 0d, reset = monthReset }));
+            Check(monthly is { State: "ok", UsedPercent: 0 } && monthly.ResetsAt?.ToString("yyyy-MM-dd HH:mm",
+                System.Globalization.CultureInfo.InvariantCulture) == monthReset, "订阅页 0% 与本地月重置时分应保留");
+            Check(KimiSubscriptionText.Parse("""{"state":"ok","used":30.66}""").State == "unavailable" &&
+                KimiSubscriptionText.Parse("""{"state":"login_required"}""").UsedPercent is null, "月重置时间缺失、登录失效应保留未知状态");
             var traySample = new SystemSnapshot(now, 75, 30, 40, 50, 16, 32, 0, []);
             using var tooltip = new System.Windows.Forms.NotifyIcon { Text = Program.FormatTrayTooltip(traySample) };
             Check(tooltip.Text.Contains("CPU 0%") &&
@@ -175,7 +181,8 @@ internal static class DesktopSelfTests
             Check(DesktopWindow.IsTrustedSource("https://desktop.zhulong.invalid/index.html"), "应允许固定入口");
             Check(DesktopWindow.IsTrustedSource("https://desktop.zhulong.invalid/index.html#ai"), "应允许固定入口片段");
             Check(DesktopWindow.IsTrustedSource("https://desktop.zhulong.invalid/index.html#usage-card") &&
-                DesktopWindow.AllowsCardOperation("query", "usage") && DesktopWindow.AllowsCardOperation("window-command", "close"),
+                DesktopWindow.AllowsCardOperation("query", "usage") && DesktopWindow.AllowsCardOperation("query", "poll-kimi-account") &&
+                DesktopWindow.AllowsCardOperation("window-command", "close"),
                 "挂件卡片应能读取账本并关闭自身");
             Check(!DesktopWindow.AllowsCardOperation("query", "action") && !DesktopWindow.AllowsCardOperation("query", "show-settings") &&
                 !DesktopWindow.AllowsCardOperation("query", "refresh-provider-account") && !DesktopWindow.AllowsCardOperation("query", "refresh-kimi-account") &&

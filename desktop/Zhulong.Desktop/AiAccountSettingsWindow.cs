@@ -12,8 +12,10 @@ namespace Zhulong.Desktop;
 internal sealed class AiAccountSettingsWindow : Window
 {
     readonly TabControl tabs = new();
+    readonly Dictionary<string, TextBox> kimiAliases = new();
 
     public event Action<string?>? AccountsChanged;
+    public event Action<string>? KimiAccountRemoved;
 
     public AiAccountSettingsWindow(string directory)
     {
@@ -35,6 +37,9 @@ internal sealed class AiAccountSettingsWindow : Window
     internal void SelectProvider(string? provider)
     {
         tabs.SelectedIndex = provider switch { "zcode" => 1, "deepseek" => 2, _ => 0 };
+        if (provider is not null && kimiAliases.TryGetValue(provider, out var input))
+            Dispatcher.InvokeAsync(() => { input.BringIntoView(); input.Focus(); input.SelectAll(); },
+                System.Windows.Threading.DispatcherPriority.Input);
     }
 
     static TabItem Tab(string title, Panel section)
@@ -47,44 +52,47 @@ internal sealed class AiAccountSettingsWindow : Window
     StackPanel CreateKimiSettings(string directory)
     {
         var panel = new StackPanel();
-        panel.Children.Add(CreateKimiWebSettings(directory));
+        panel.Children.Add(Heading("本机 CLI 账号备注"));
+        var kimiStatus = Note("");
+        var preferences = new AiAccountPreferences();
+        Try(() => preferences = AiAccountProfiles.Load(directory), kimiStatus);
+        AddCliAlias("kimi-primary", "默认目录", preferences.KimiPrimary);
+        AddCliAlias("kimi-secondary", "第二目录", preferences.KimiSecondary);
+        panel.Children.Add(kimiStatus);
         var cliPanel = new StackPanel { Margin = new Thickness(12, 6, 0, 6) };
         panel.Children.Add(new Expander { Header = "本机 CLI 来源", Content = cliPanel, Margin = new Thickness(0, 8, 0, 12) });
         cliPanel.Children.Add(Note("默认目录沿用当前登录。曾在该目录切换账号的会话，显示为本机未归属用量。"));
-        var defaults = new AiAccountPreferences();
-        var primary = AliasField(defaults.KimiPrimary, "默认目录别名", cliPanel);
-        var secondary = AliasField(defaults.KimiSecondary, "第二账号别名", cliPanel);
         var login = Button("登录第二账号");
         var open = Button("打开第二账号的 Kimi CLI");
-        var saveCli = Button("保存 CLI 别名");
         var kimiActions = new WrapPanel();
-        kimiActions.Children.Add(login); kimiActions.Children.Add(open); kimiActions.Children.Add(saveCli);
+        kimiActions.Children.Add(login); kimiActions.Children.Add(open);
         cliPanel.Children.Add(kimiActions);
         cliPanel.Children.Add(Note("第二账号使用独立目录。若已登录到错误账号，先点「打开第二账号的 Kimi CLI」，在该窗口输入 /logout，再点「登录第二账号」。"));
         cliPanel.Children.Add(Note("把终端给出的设备授权链接复制到浏览器无痕窗口，登录目标账号并完成授权。终端提示成功后，回到第二账号卡片点「更新额度」。"));
-        var kimiStatus = Note("");
-        cliPanel.Children.Add(kimiStatus);
-        Try(() =>
-        {
-            var preferences = AiAccountProfiles.Load(directory);
-            primary.Text = preferences.KimiPrimary;
-            secondary.Text = preferences.KimiSecondary;
-        }, kimiStatus);
-        saveCli.Click += (_, _) => Try(() =>
-        {
-            var preferences = AiAccountProfiles.Load(directory);
-            AiAccountProfiles.Save(directory, preferences with { KimiPrimary = Alias(primary, defaults.KimiPrimary),
-                KimiSecondary = Alias(secondary, defaults.KimiSecondary) }, null, false);
-            kimiStatus.Text = "CLI 别名已保存。";
-            AccountsChanged?.Invoke(null);
-        }, kimiStatus);
         login.Click += (_, _) => Try(() =>
         {
             AiAccountProfiles.StartSecondaryKimi(directory, true);
             kimiStatus.Text = "请查看终端。如果直接提示已登录且没有授权链接，请先在第二账号的 Kimi CLI 输入 /logout。";
         }, kimiStatus);
         open.Click += (_, _) => Try(() => AiAccountProfiles.StartSecondaryKimi(directory, false), kimiStatus);
+        panel.Children.Add(CreateKimiWebSettings(directory));
         return panel;
+
+        void AddCliAlias(string id, string source, string saved)
+        {
+            var (alias, save) = AddKimiAliasRow(panel, id, saved, source);
+            alias.TextChanged += (_, _) => save.IsEnabled = alias.Text.Trim() is { Length: > 0 } name && name != saved;
+            save.Click += (_, _) => Try(() =>
+            {
+                var name = alias.Text.Trim();
+                AiAccountProfiles.RenameKimiCli(directory, id, name);
+                saved = name;
+                alias.Text = name;
+                save.IsEnabled = false;
+                kimiStatus.Text = $"已保存{source}备注「{name}」。";
+                AccountsChanged?.Invoke(null);
+            }, kimiStatus);
+        }
     }
 
     StackPanel CreateApiSettings(string directory, bool glm)
@@ -347,27 +355,13 @@ internal sealed class AiAccountSettingsWindow : Window
                 return;
             }
             accounts.Children.Clear();
+            foreach (var id in kimiAliases.Keys.Where(id => id is not ("kimi-primary" or "kimi-secondary")).ToArray()) kimiAliases.Remove(id);
             if (current.Count == 0) accounts.Children.Add(Note("尚未绑定网页账号。"));
             foreach (var account in current)
             {
-                var row = new DockPanel();
                 var remove = Button("删除绑定");
                 System.Windows.Automation.AutomationProperties.SetName(remove, $"删除绑定 {account.Label}");
-                DockPanel.SetDock(remove, Dock.Right);
-                row.Children.Add(remove);
-                var save = Button("保存备注");
-                save.IsEnabled = false;
-                System.Windows.Automation.AutomationProperties.SetName(save, $"保存备注 {account.Label}");
-                DockPanel.SetDock(save, Dock.Right);
-                row.Children.Add(save);
-                var area = Note(account.Domestic ? "国内" : "国际");
-                area.Margin = new Thickness(0, 5, 8, 0);
-                row.Children.Add(area);
-                var alias = new TextBox { Text = account.Label, MaxLength = 32, Margin = new Thickness(0, 0, 8, 8),
-                    VerticalContentAlignment = VerticalAlignment.Center };
-                System.Windows.Automation.AutomationProperties.SetName(alias, $"账号备注 {account.Label}");
-                row.Children.Add(alias);
-                accounts.Children.Add(row);
+                var (alias, save) = AddKimiAliasRow(accounts, account.Id, account.Label, account.Domestic ? "国内" : "国际", remove);
                 alias.TextChanged += (_, _) => save.IsEnabled = alias.Text.Trim() is { Length: > 0 } name && name != account.Label;
                 save.Click += async (_, _) => await RunAsync(async token =>
                 {
@@ -382,11 +376,32 @@ internal sealed class AiAccountSettingsWindow : Window
                     await RunAsync(async token =>
                     {
                         await KimiWebAccounts.RemoveAsync(directory, account.Id, token);
+                        KimiAccountRemoved?.Invoke(account.Id);
                         return (null, "已删除「" + account.Label + "」的绑定。");
                     });
                 };
             }
         }
+    }
+
+    (TextBox Alias, Button Save) AddKimiAliasRow(Panel parent, string id, string label, string source, Button? remove = null)
+    {
+        var row = new DockPanel();
+        if (remove is not null) { DockPanel.SetDock(remove, Dock.Right); row.Children.Add(remove); }
+        var fieldName = remove is null ? source : label;
+        var save = Button("保存备注");
+        save.IsEnabled = false;
+        System.Windows.Automation.AutomationProperties.SetName(save, $"保存备注 {fieldName}");
+        DockPanel.SetDock(save, Dock.Right); row.Children.Add(save);
+        var origin = Note(source);
+        origin.Margin = new Thickness(0, 5, 8, 0);
+        row.Children.Add(origin);
+        var alias = new TextBox { Text = label, MaxLength = 32, Margin = new Thickness(0, 0, 8, 8), VerticalContentAlignment = VerticalAlignment.Center };
+        System.Windows.Automation.AutomationProperties.SetName(alias, $"账号备注 {fieldName}");
+        kimiAliases[id] = alias;
+        row.Children.Add(alias);
+        parent.Children.Add(row);
+        return (alias, save);
     }
 
     static bool IsStorageError(Exception error) =>

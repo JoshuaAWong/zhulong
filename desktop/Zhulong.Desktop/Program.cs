@@ -4,6 +4,7 @@ using System.Windows;
 using System.Windows.Controls;
 using Microsoft.Win32;
 using Zhulong.Runtime.Application;
+using Zhulong.Runtime.Providers.AI;
 using Forms = System.Windows.Forms;
 
 namespace Zhulong.Desktop;
@@ -31,6 +32,8 @@ internal static class Program
     static LocalPortal? portal;
     static SettingsWindow? settingsWindow;
     static AiAccountSettingsWindow? aiSettingsWindow;
+    static KimiSubscriptionPages? subscriptions;
+    static bool connectingSubscription;
     static readonly object logGate = new();
     static readonly SemaphoreSlim portalOperation=new(1,1);
     static readonly CancellationTokenSource shutdown = new();
@@ -85,7 +88,11 @@ internal static class Program
         {
             try
             {
-                hub = new DataHub(directory);
+                subscriptions = new(directory);
+                var dispatcher = application.Dispatcher;
+                hub = new DataHub(directory, (id, identity, token) => dispatcher.InvokeAsync(
+                    () => subscriptions.ReadAsync(id, identity, token),
+                    System.Windows.Threading.DispatcherPriority.Background, token).Task.Unwrap());
                 trayIcon = CreateIcon();
                 tray = new Forms.NotifyIcon { Text = "烛龙 · 正在采样", Icon = trayIcon, Visible = true };
                 tray.MouseUp += (_, args) =>
@@ -324,6 +331,7 @@ internal static class Program
             window.ExitRequested += async()=>await QuitAsync();
             window.SettingsRequested += async()=>await NativeAsync(()=>{OpenSettings();return Task.CompletedTask;});
             window.AiSettingsRequested += OpenAiSettings;
+            window.SubscriptionRequested += async id => await NativeAsync(() => ConnectSubscriptionAsync(id));
             window.KimiQuotaUpdated += value => usageCard?.PublishKimiQuota(value);
             window.ThemeChanged += theme => { desktopTheme = theme; usageCard?.SetCardTheme(theme); };
             window.Closed += (_, _) => window = null;
@@ -438,7 +446,32 @@ internal static class Program
         if(quitting)return;
         MessageBox.Show(values.Count==0?"当前没有需要更改的目标。":string.Join("\n",values.Select(x=>x.Target+" · "+(x.Status=="throttled"?"已限流":x.Status=="restored"?"已还原":x.Status.StartsWith("degraded:")?"未完整完成":x.Status.StartsWith("blocked:")?"安全检查拒绝":"未执行")+" · "+x.Status+(x.Detail is null?"":" · "+x.Detail))),title);
     }
+    static async Task ConnectSubscriptionAsync(string id)
+    {
+        if (subscriptions is null || hub is null || window is null || connectingSubscription) return;
+        connectingSubscription = true;
+        try
+        {
+            var target = await hub.GetKimiSubscriptionTargetAsync(id);
+            if (target is null) throw new InvalidOperationException("请先确认该来源已登录独立的 Kimi 账号，再连接订阅页。");
+            var reading = await subscriptions.ConnectAsync(window, id, target.Label, target.Identity, shutdown.Token);
+            if (reading.State == "ok") await UpdateAccountWindowsAsync(id);
+            else if (!quitting && reading.State is not ("cancelled" or "not_confirmed"))
+                MessageBox.Show("本次未能读取月度用量，请在官方订阅页确认登录和额度。", "烛龙 · 订阅页");
+        }
+        finally { connectingSubscription = false; }
+    }
+
+    static async Task UpdateAccountWindowsAsync(string? id)
+    {
+        var main = window;
+        if (main is not null) await main.RefreshAiAccountsAsync(id);
+        if (usageCard is { } card) await card.RefreshAiAccountsAsync(main is null ? id : null);
+    }
+
     static void OpenAiSettings() => OpenAiSettings(null);
+
+    internal static bool HasKimiSource(string? id) => Zhulong.Runtime.Providers.AI.AiAccountProfiles.HasKimiSource(directory, id);
 
     static void OpenAiSettings(string? provider)
     {
@@ -446,12 +479,9 @@ internal static class Program
         if (aiSettingsWindow is null)
         {
             aiSettingsWindow = new AiAccountSettingsWindow(directory);
-            aiSettingsWindow.AccountsChanged += async id => await NativeAsync(async () =>
-            {
-                var main = window;
-                if (main is not null) await main.RefreshAiAccountsAsync(id);
-                if (usageCard is { } card) await card.RefreshAiAccountsAsync(main is null ? id : null);
-            });
+            aiSettingsWindow.KimiAccountRemoved += async id =>
+                await NativeAsync(() => subscriptions?.ForgetAsync(id) ?? Task.CompletedTask);
+            aiSettingsWindow.AccountsChanged += async id => await NativeAsync(() => UpdateAccountWindowsAsync(id));
             aiSettingsWindow.Closed += (_, _) => aiSettingsWindow = null;
             aiSettingsWindow.SelectProvider(provider);
             aiSettingsWindow.Show();

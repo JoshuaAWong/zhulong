@@ -129,40 +129,75 @@ const KimiCard = (() => {
     result.addEventListener("toggle",()=>{const s=selection.get(source);if(block.isConnected&&s)s.open=result.open;});
     return block;
   }
-  function openWindow(bridge, quota, status, render, countdown) {
+  function quotaPolling(query, render, onError, allowRefresh) {
+    let visible = false, generation = 0, timer;
+    function targets(snapshot) {
+      const accounts = snapshot?.provider_reports?.find(provider => provider.tool === "kimi")?.accounts || [];
+      const bound = accounts.filter(account => account.source === "kimi_web_oauth");
+      return bound.length ? bound : accounts;
+    }
+    async function poll(current) {
+      let nextDelay = 60000;
+      try {
+        let snapshot = await query("usage", { metric: "kimi-card" });
+        let sampled = performance.now(), failed = false;
+        if (generation !== current) return;
+        render(snapshot);
+        if (!allowRefresh) return;
+        for (const account of targets(snapshot)) {
+          if (generation !== current) return;
+          const latest = targets(snapshot).find(row => row.id === account.id);
+          if (!latest || latest.next_poll_ms > performance.now() - sampled) continue;
+          try {
+            snapshot = await query("poll-kimi-account", { metric: account.id });
+            sampled = performance.now();
+            if (generation === current) render(snapshot);
+          } catch (error) { failed = true; if (generation === current) onError(error); }
+        }
+        // 分别对齐每个账号真正发起查询的时刻，慢响应不会把下一轮延后整分钟。
+        if (!failed) for (const row of targets(snapshot)) {
+          if (Number.isFinite(row.next_poll_ms)) nextDelay = Math.min(nextDelay, Math.max(1, row.next_poll_ms - (performance.now() - sampled)));
+        }
+      } catch (error) { if (generation === current) onError(error); }
+      finally {
+        if (generation === current && allowRefresh) timer = setTimeout(() => poll(current), nextDelay);
+      }
+    }
+    return (nextVisible, restart = false) => {
+      if (nextVisible === visible && !restart) return;
+      visible = nextVisible;
+      clearTimeout(timer);
+      generation++;
+      if (visible) poll(generation);
+    };
+  }
+  function openWindow(bridge, quota, status, render, countdown, query, receive) {
     root.dataset.live="true";
     const main=element("main",undefined,"kimi-card-window"), head=element("header"), close=element("button","关闭","text-button");
     close.type="button";close.setAttribute("aria-label","关闭 AI 用量卡");
     head.append(element("h1","Kimi 用量"),close);main.append(head,status,quota);
     document.body.replaceChildren(main);
-    let token=null, seq=0, active=0, tick=null, timeout=null;
-    function finish(){clearTimeout(timeout);active=0;}
-    function query() {
-      if(!token||document.hidden||active)return;
-      active=++seq;
-      timeout=setTimeout(()=>{finish();status.textContent="用量读取超时，可重新打开卡片。";},20000);
-      bridge.postMessage({kind:"query",id:active,token,api:"usage"});
-    }
+    let token=null, tick=null, hostVisible=true;
+    const syncQuota=quotaPolling(query, render, error=>{status.textContent="用量读取失败："+error.message;}, Boolean(window.chrome?.webview));
     function syncVisibility(){
       clearInterval(tick);tick=null;
-      if(document.hidden){finish();return;}
-      query();if(token)tick=setInterval(countdown,1000);
+      const visible=Boolean(token)&&hostVisible&&!document.hidden;
+      syncQuota(visible);if(visible)tick=setInterval(countdown,1000);
     }
     function dismiss(){if(token)bridge.postMessage({kind:"window-command",token,command:"close"});}
     close.addEventListener("click",dismiss);
     document.addEventListener("keydown",e=>{if(e.key==="Escape"){e.preventDefault();dismiss();}});
     document.addEventListener("visibilitychange",syncVisibility);
-    window.addEventListener("pagehide",()=>{clearInterval(tick);finish();});
+    window.addEventListener("pagehide",()=>{clearInterval(tick);syncQuota(false);});
     bridge?.addEventListener("message",e=>{
       const msg=e.data;
-      if(msg?.kind==="init"){token=msg.token;readTheme(msg.theme);syncVisibility();return;}
+      receive(msg);
+      if(msg?.kind==="init"){token=msg.token;hostVisible=msg.visible!==false;readTheme(msg.theme);syncVisibility();return;}
+      if(msg?.kind==="window-state"){hostVisible=msg.visible!==false;syncVisibility();return;}
       if(msg?.kind==="card-theme"){readTheme(msg.theme);return;}
-      if(msg?.kind==="usage-updated"){finish();if(!document.hidden)render(msg.value);return;}
-      if(!active||msg?.id!==active)return;
-      finish();if(document.hidden)return;
-      if(msg.error)status.textContent="用量读取失败："+msg.error;else render(msg.result);
+      if(msg?.kind==="usage-updated"&&hostVisible&&!document.hidden){render(msg.value);syncQuota(true,true);}
     });
     if(bridge)bridge.postMessage({kind:"ready"});else status.textContent="请从烛龙桌面挂件打开用量卡。";
   }
-  return {dashboardReady,daily,openWindow};
+  return {dashboardReady,daily,openWindow,quotaPolling};
 })();

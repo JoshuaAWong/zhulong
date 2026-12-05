@@ -19,6 +19,7 @@ public static class AiUsageSelfTests
         var now = DateTimeOffset.UtcNow;
         var primaryRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var calls = new List<string>();
+        long elapsed = 0;
         var token = CancellationToken.None;
         string? secondIdentity = "fixture-b";
         var secondState = "ok";
@@ -27,6 +28,7 @@ public static class AiUsageSelfTests
             calls.Add(home);
             var first = home == primary;
             if (first) await primaryRelease.Task.WaitAsync(cancellation);
+            if (calls.Count <= 2) elapsed += first ? 20_000 : 1_000;
             var id = first ? "fixture-a" : secondIdentity;
             var profile = JsonSerializer.SerializeToElement(new { userInfo = new { userId = id } });
             var reset = first ? now : now.AddHours(1);
@@ -38,16 +40,18 @@ public static class AiUsageSelfTests
                 monthCode = new { usedRatio = 0, resetAt = reset.AddDays(-1) }
             } } });
             return KimiAccountClient.ParseReading(profile, usage, null);
-        });
+        }, monotonicMilliseconds: () => elapsed);
         JsonElement Rows() => JsonSerializer.SerializeToElement(source.Report(kimiOnly: true))[0].GetProperty("accounts");
-        var a = source.RefreshAccountAsync("kimi-primary", token);
-        var b = source.RefreshAccountAsync("kimi-secondary", token);
+        var a = source.RefreshAccountAsync("kimi-primary", token, onlyIfDue: true);
+        var b = source.RefreshAccountAsync("kimi-secondary", token, onlyIfDue: true);
         var repeat = source.RefreshAccountAsync("kimi-secondary", token);
         var pending = Rows();
         var repeatWaited = !repeat.IsCompleted;
         primaryRelease.SetResult();
         await Task.WhenAll(a, b, repeat);
         var rows = Rows();
+        check(rows[0].GetProperty("next_poll_ms").GetInt64() == 39_000 && rows[1].GetProperty("next_poll_ms").GetInt64() == 59_000,
+            "两账号耗时 20 秒和 1 秒后，应分别对齐各自请求开始的一分钟周期");
         check(pending[0].GetProperty("refreshing").GetBoolean() && pending[1].GetProperty("refreshing").GetBoolean() &&
             repeatWaited && calls.SequenceEqual([primary, secondary]), "两张 Kimi 卡同时刷新时都须完成，重复点击同卡只查询一次并等待读取结果");
         for (var i = 0; i < 2; i++)
@@ -66,8 +70,15 @@ public static class AiUsageSelfTests
                 "缺少数值或已到重置时间不能推算剩余额度");
         }
         check(!rows.GetRawText().Contains("fixture-a") && !rows.GetRawText().Contains("fixture-b"), "账号身份不得发送至面板");
+        elapsed = 59_999;
+        await source.RefreshAccountAsync("kimi-primary", token, onlyIfDue: true);
+        check(calls.Count == 2, "另一窗口恢复可见时，距成功不足一分钟应复用同账号快照");
         secondState = "error";
         await source.RefreshAccountAsync("kimi-secondary", token);
+        elapsed = 60_000;
+        await source.RefreshAccountAsync("kimi-primary", token, onlyIfDue: true);
+        await source.RefreshAccountAsync("kimi-secondary", token, onlyIfDue: true);
+        check(calls.SequenceEqual([primary, secondary, secondary, primary]), "满一分钟可自动更新；手动刷新应即时查询，失败后也按账号限频");
         var stale = Rows()[1];
         check(stale.GetProperty("state").GetString() == "stale" && stale.GetProperty("fetched_at").GetDateTimeOffset() == rows[1].GetProperty("fetched_at").GetDateTimeOffset() &&
             stale.GetProperty("windows")[0].GetProperty("remaining_percent").ValueKind == JsonValueKind.Null, "同一账号临时失败保留上次成功时间，旧额度标为过期");
@@ -90,6 +101,47 @@ public static class AiUsageSelfTests
         await stopping.DisposeAsync();
         try { await Task.WhenAll(inFlight, queued, joined); } catch (OperationCanceledException) { }
         check(inFlight.IsCanceled && queued.IsCanceled && joined.IsCanceled, "退出须取消在途、排队和等待同一结果的账号查询");
+    }
+
+    static async Task TestMonthlySubscriptionAsync(string directory, Action<bool, string> check)
+    {
+        var home = Directory.CreateDirectory(Path.Combine(directory, "primary")).FullName;
+        var identity = "first-account";
+        var reset = DateTimeOffset.UtcNow.AddDays(13);
+        var webCalls = 0;
+        bool officialMonth = false, pageFailure = false;
+        await using var source = new AdditionalAiUsage(directory, home, readKimi: (_, _) =>
+        {
+            var windows = new List<ProviderQuotaWindow> { new("limit5h", 10, reset.AddDays(-12)), new("limit7d", 5, reset.AddDays(-10)) };
+            if (officialMonth) windows.Add(new("monthTotal", 15, reset));
+            return Task.FromResult(new ProviderAccountReading("ok", identity, null, windows));
+        }, readSubscription: (id, subject, _) =>
+        {
+            webCalls++;
+            if (pageFailure) throw new IOException("测试订阅页读取中断");
+            return Task.FromResult(id == "kimi-primary" && subject == "first-account" ?
+                new KimiSubscriptionReading("ok", 30.66, reset) : new("not_paired"));
+        });
+        async Task<JsonElement> Refresh()
+        {
+            await source.RefreshAccountAsync("kimi-primary", CancellationToken.None);
+            return JsonSerializer.SerializeToElement(source.Report(kimiOnly: true))[0].GetProperty("accounts")[0];
+        }
+        var monthly = (await Refresh()).GetProperty("windows")[2];
+        check(monthly.GetProperty("name").GetString() == "monthTotal" && monthly.GetProperty("source").GetString() == "kimi_subscription_page" &&
+            monthly.GetProperty("remaining_percent").GetDouble() == 69.34 && monthly.GetProperty("resets_at").GetDateTimeOffset() == reset,
+            "订阅页月度总使用量应换算为剩余额度，并保留该页的重置时间");
+        officialMonth = true;
+        check((await Refresh()).GetProperty("windows")[2].GetProperty("used_percent").GetDouble() == 15 && webCalls == 1,
+            "官方额度接口完整时无需再加载订阅页");
+        officialMonth = false;
+        identity = "second-account";
+        check((await Refresh()).GetProperty("windows").GetArrayLength() == 2 && source.SubscriptionTarget("kimi-primary")?.Identity == identity,
+            "同一 CLI 目录更换账号后须重新关联订阅页");
+        pageFailure = true;
+        var failed = await Refresh();
+        check(failed.GetProperty("windows").GetArrayLength() == 2 && failed.GetProperty("subscription_state").GetString() == "unavailable",
+            "订阅页单独故障时周、五小时额度仍可用");
     }
 
     public static async Task<int> RunAsync(string directory)
@@ -258,6 +310,7 @@ public static class AiUsageSelfTests
         assertions += await ZCodeSelfTests.RunAsync(directory);
         assertions += KimiUsageSelfTests.Run(Path.Combine(directory, "kimi-usage"));
         await TestAccountIsolationAsync(Path.Combine(directory, "profile-isolation"), Check);
+        await TestMonthlySubscriptionAsync(Path.Combine(directory, "monthly-subscription"), Check);
         await CheckKimiWebAccountsAsync(test, Check);
         CheckGlmProfile(test, Check);
         await CheckDeepSeekWalletAsync(test, Check);
@@ -416,6 +469,11 @@ public static class AiUsageSelfTests
         var initial = AiAccountProfiles.Load(data);
         check(initial.KimiPrimary == "原 CLI 账号" && initial.Glm == "原 GLM 配置" && !initial.GlmDomestic &&
             initial.DeepSeek == new AiAccountPreferences().DeepSeek, "旧账户设置读入时沿用原字段，新增别名取默认值");
+        AiAccountProfiles.RenameKimiCli(data, "kimi-secondary", " 备用账号 ");
+        AiAccountProfiles.RenameKimiCli(data, "kimi-primary", "主账号");
+        check(AiAccountProfiles.Load(data) == (initial with { KimiPrimary = "主账号", KimiSecondary = "备用账号" }) &&
+            AiAccountProfiles.HasKimiSource(data, "kimi-secondary") && !AiAccountProfiles.HasKimiSource(data, "kimi-web-" + Guid.NewGuid().ToString("N")),
+            "按卡片 ID 保存 CLI 备注须保留另一来源和其他提供商配置，已删除网页账号不能定位到备注");
         const string key = "fixture-glm-key";
         try
         {

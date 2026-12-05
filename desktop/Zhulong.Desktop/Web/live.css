@@ -53,6 +53,10 @@ html[data-live] .ledger>h2:not(:first-child) { margin-top:28px; }
   to { transform:translate(-3px,1px) skewX(8deg); opacity:.94; }
 }
 .live-countdown { color:var(--accent); font-variant-numeric:tabular-nums; }
+.kimi-time-scale { display:flex; align-items:center; gap:8px; grid-column:1/-1; margin-top:5px; color:var(--muted); font-size:11px; }
+.kimi-time-scale progress { flex:1; min-width:0; height:4px; appearance:none; border:0; border-radius:2px; overflow:hidden; }
+.kimi-time-scale progress::-webkit-progress-bar { background:color-mix(in srgb,var(--gold) 18%,var(--surface)); }
+.kimi-time-scale progress::-webkit-progress-value { background:var(--gold); border-radius:2px; }
 html[data-live] .hero-description { max-width:410px; }
 .live-commit-advice-link { margin-top:4px; }
 @media(max-width:1000px) { html[data-live] .sample-time { max-width:260px; font-size:11px; } }
@@ -362,6 +366,7 @@ html[data-live] .token-breakdown h3 { margin-top:18px; font-size:14px; }
 .provider-account { min-width:0; padding:11px 13px; border:1px solid var(--line); border-radius:14px; }
 .provider-account-head { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:4px 10px; }
 .provider-account-head h3 { font-size:15px; }
+.provider-account-actions { display:flex; flex-wrap:wrap; align-items:center; gap:4px 12px; }
 .provider-account>.fine-print { margin-top:6px; overflow-wrap:anywhere; }
 .provider-account .live-quota-window { margin-top:8px; padding:8px 10px; }
 .provider-local-sessions { margin-top:9px; }

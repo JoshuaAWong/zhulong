@@ -10,6 +10,8 @@ internal sealed class AdditionalAiUsage : IAsyncDisposable
     readonly LocalUsage kimi, secondKimi, glm;
     readonly Func<string, CancellationToken, Task<ProviderAccountReading>> readKimi, readDeepSeek;
     readonly KimiWebClient? kimiWebClient;
+    readonly Func<string, string, CancellationToken, Task<KimiSubscriptionReading>>? readSubscription;
+    readonly Func<long> monotonicMilliseconds;
     readonly Dictionary<string, AccountSnapshot> accounts = new(StringComparer.Ordinal);
     readonly SemaphoreSlim localGate = new(1), accountGate = new(1);
     readonly CancellationTokenSource stopping = new();
@@ -19,12 +21,16 @@ internal sealed class AdditionalAiUsage : IAsyncDisposable
 
     internal AdditionalAiUsage(string directory, string? kimiHome = null, string? zcodePath = null,
         Func<string, CancellationToken, Task<ProviderAccountReading>>? readKimi = null,
-        Func<string, CancellationToken, Task<ProviderAccountReading>>? readDeepSeek = null, KimiWebClient? kimiWebClient = null)
+        Func<string, CancellationToken, Task<ProviderAccountReading>>? readDeepSeek = null, KimiWebClient? kimiWebClient = null,
+        Func<long>? monotonicMilliseconds = null,
+        Func<string, string, CancellationToken, Task<KimiSubscriptionReading>>? readSubscription = null)
     {
         this.directory = directory;
         this.readKimi = readKimi ?? KimiAccountClient.ReadAsync;
         this.readDeepSeek = readDeepSeek ?? DeepSeekAccountClient.ReadAsync;
         this.kimiWebClient = kimiWebClient;
+        this.readSubscription = readSubscription;
+        this.monotonicMilliseconds = monotonicMilliseconds ?? (() => Environment.TickCount64);
         primaryHome = kimiHome ?? AiAccountProfiles.DefaultKimiHome;
         secondaryHome = AiAccountProfiles.SecondaryKimiHome(directory);
         sharedKimiHome = string.Equals(Path.GetFullPath(primaryHome).TrimEnd(Path.DirectorySeparatorChar),
@@ -61,7 +67,7 @@ internal sealed class AdditionalAiUsage : IAsyncDisposable
         finally { localGate.Release(); }
     }
 
-    internal async Task RefreshAccountAsync(string id, CancellationToken cancellationToken)
+    internal async Task RefreshAccountAsync(string id, CancellationToken cancellationToken, bool onlyIfDue = false)
     {
         var webKimi = KimiWebAccounts.IsAccountId(id);
         if (id is not (Primary or Secondary or Glm or DeepSeek) && !webKimi) throw new ArgumentException("未知的 AI 账户。");
@@ -70,8 +76,13 @@ internal sealed class AdditionalAiUsage : IAsyncDisposable
         var kimiAccount = webKimi || id is Primary or Secondary;
         TaskCompletionSource? pending;
         lock (gate)
+        {
             if (!refreshingAccounts.TryGetValue(id, out pending))
+            {
+                if (onlyIfDue && accounts.TryGetValue(id, out var last) && monotonicMilliseconds() - last.AttemptedAt < 60_000) return;
                 refreshingAccounts.Add(id, new(TaskCreationOptions.RunContinuationsAsynchronously));
+            }
+        }
         if (pending is not null)
         {
             if (kimiAccount) await pending.Task.WaitAsync(token).ConfigureAwait(false);
@@ -84,6 +95,7 @@ internal sealed class AdditionalAiUsage : IAsyncDisposable
             var wait = kimiAccount ? Timeout.Infinite : 0;
             entered = await accountGate.WaitAsync(wait, token).ConfigureAwait(false);
             if (!entered) return;
+            var attemptedAt = monotonicMilliseconds();
             ProviderAccountReading result;
             AiAccountPreferences? preferences = null;
             string? walletKeyVersion = null;
@@ -113,11 +125,23 @@ internal sealed class AdditionalAiUsage : IAsyncDisposable
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or Win32Exception)
             { result = new("unavailable", null, null, []); }
+            string? subscriptionState = null;
+            if (readSubscription is not null && kimiAccount && result.Identity is { } identity &&
+                result.State is "ok" or "unsupported" &&
+                !result.Windows.Any(w => w.Name == "monthTotal" && w.UsedPercent.HasValue && w.ResetsAt.HasValue))
+            {
+                KimiSubscriptionReading reading;
+                try { reading = await readSubscription(id, identity, token).ConfigureAwait(false); }
+                catch (Exception error) when (!token.IsCancellationRequested && error is not (OutOfMemoryException or StackOverflowException))
+                { reading = new("unavailable"); }
+                result = reading.Merge(result);
+                subscriptionState = reading.State;
+            }
             token.ThrowIfCancellationRequested();
             lock (gate)
             {
                 var now = DateTimeOffset.UtcNow;
-                var snapshot = new AccountSnapshot(result, now, preferences?.GlmKeyRevision ?? kimiRevision, preferences?.GlmDomestic, walletKeyVersion);
+                var snapshot = new AccountSnapshot(result, now, preferences?.GlmKeyRevision ?? kimiRevision, preferences?.GlmDomestic, walletKeyVersion, attemptedAt, subscriptionState);
                 var temporaryFailure = result.State is "unavailable" or "timeout" || webKimi && result.State == "rate_limited";
                 if (temporaryFailure && accounts.TryGetValue(id, out var old))
                 {
@@ -128,7 +152,7 @@ internal sealed class AdditionalAiUsage : IAsyncDisposable
                         _ => result.Identity is not null && result.Identity == old.Reading.Identity && old.Reading.Windows.Count > 0 &&
                             (!webKimi || kimiRevision is not null && kimiRevision == old.Revision)
                     };
-                    if (reusable) snapshot = old with { Reading = old.Reading with { State = "stale" } };
+                    if (reusable) snapshot = old with { Reading = old.Reading with { State = "stale" }, AttemptedAt = snapshot.AttemptedAt };
                 }
                 accounts[id] = snapshot;
             }
@@ -142,6 +166,24 @@ internal sealed class AdditionalAiUsage : IAsyncDisposable
                 else completion!.SetResult();
             }
             if (entered) accountGate.Release();
+        }
+    }
+
+    internal KimiSubscriptionTarget? SubscriptionTarget(string id)
+    {
+        if (KimiWebAccounts.IsAccountId(id))
+        {
+            var entry = KimiWebAccounts.LoadEntries(directory).FirstOrDefault(item => item.Id == id);
+            return entry is null ? null : new(id, entry.Label, entry.Identity);
+        }
+        if (id is not (Primary or Secondary)) return null;
+        var preferences = AiAccountProfiles.Load(directory);
+        lock (gate)
+        {
+            var reading = accounts.GetValueOrDefault(id)?.Reading;
+            if (reading?.Identity is not { } identity || reading.State is not ("ok" or "unsupported") ||
+                id == Secondary && (sharedKimiHome || identity == accounts.GetValueOrDefault(Primary)?.Reading.Identity)) return null;
+            return new(id, id == Primary ? preferences.KimiPrimary : preferences.KimiSecondary, identity);
         }
     }
 
@@ -208,6 +250,9 @@ internal sealed class AdditionalAiUsage : IAsyncDisposable
     {
         var reading = snapshot?.Reading;
         var state = AccountState(snapshot, now, overrideState);
+        long? nextPollMs = null;
+        if (source is "kimi_web_oauth" or "kimi_local_api")
+            nextPollMs = accounts.TryGetValue(id, out var last) ? Math.Max(0, 60_000 - (monotonicMilliseconds() - last.AttemptedAt)) : 0;
         var wallet = overrideState is null ? reading?.Wallet : null;
         var windows = overrideState is null ? reading?.Windows.Select(window =>
         {
@@ -218,16 +263,17 @@ internal sealed class AdditionalAiUsage : IAsyncDisposable
                 name = window.Name, used_percent = window.UsedPercent,
                 remaining_percent = status == "fresh" && window.UsedPercent is { } used ? Math.Clamp(100 - used, 0, 100) : (double?)null,
                 resets_at = window.ResetsAt, remaining_seconds = seconds, window_minutes = window.WindowMinutes,
-                total_units = window.TotalUnits, used_units = window.UsedUnits, unit = window.Unit, status
+                total_units = window.TotalUnits, used_units = window.UsedUnits, unit = window.Unit, source = window.Source, status
             };
         }).ToArray() : null;
         return new { id, label, state, source, plan_type = overrideState is null ? reading?.PlanType : null,
+            subscription_state = overrideState is null ? snapshot?.SubscriptionState : null,
             fetched_at = overrideState is null && (reading?.Windows.Count > 0 || wallet is not null) ? snapshot?.Time : null,
             account_tokens = overrideState is null ? reading?.AccountTokens : null, windows,
             is_available = wallet?.IsAvailable,
             balances = wallet?.Balances.Select(balance => new { currency = balance.Currency, total_balance = balance.Total,
                 granted_balance = balance.Granted, topped_up_balance = balance.ToppedUp }).ToArray() ?? [],
-            local_report = localReport, local_state = localState, refreshing = refreshingAccounts.ContainsKey(id) };
+            local_report = localReport, local_state = localState, refreshing = refreshingAccounts.ContainsKey(id), next_poll_ms = nextPollMs };
     }
 
     static string AccountState(AccountSnapshot? snapshot, DateTimeOffset now, string? overrideState)
@@ -249,7 +295,7 @@ internal sealed class AdditionalAiUsage : IAsyncDisposable
         stopping.Dispose();
     }
 
-    sealed record AccountSnapshot(ProviderAccountReading Reading, DateTimeOffset Time, Guid? Revision, bool? Domestic, string? WalletKeyVersion);
+    sealed record AccountSnapshot(ProviderAccountReading Reading, DateTimeOffset Time, Guid? Revision, bool? Domestic, string? WalletKeyVersion, long AttemptedAt, string? SubscriptionState);
 
     sealed class LocalUsage(string database, string tool, string provider, Func<bool> exists,
         Func<UsageStore, CancellationToken, ScanResult> scan, IDisposable? source = null) : IDisposable

@@ -61,6 +61,26 @@ public static class AiAccountProfiles
         }
     }
 
+    public static bool HasKimiSource(string dataDirectory, string? id) => id is "kimi-primary" or "kimi-secondary"
+        || KimiWebAccounts.IsAccountId(id) && KimiWebAccounts.Load(dataDirectory).Any(account => account.Id == id);
+
+    public static void RenameKimiCli(string dataDirectory, string id, string label)
+    {
+        label = label.Trim();
+        if (label.Length is < 1 or > 32) throw new ArgumentException("请输入 1 至 32 个字符的账号备注。");
+        lock (ProfileGate)
+        {
+            var current = Load(dataDirectory);
+            var updated = id switch
+            {
+                "kimi-primary" => current with { KimiPrimary = label },
+                "kimi-secondary" => current with { KimiSecondary = label },
+                _ => throw new ArgumentException("未知的 Kimi CLI 来源。")
+            };
+            if (updated != current) Save(dataDirectory, updated, null, false);
+        }
+    }
+
     static void SaveProfile(string dataDirectory, AiAccountPreferences value, string provider, string? newKey, bool changesKey)
     {
         var path = Path.Combine(dataDirectory, "ai-profiles.json");

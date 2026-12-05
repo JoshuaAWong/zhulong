@@ -34,6 +34,7 @@ internal sealed class DesktopWindow : Window
     public event Action? ExitRequested;
     public event Action? SettingsRequested;
     public event Action<string?>? AiSettingsRequested;
+    public event Action<string>? SubscriptionRequested;
     public event Action<object?>? KimiQuotaUpdated;
     public event Action<string>? ThemeChanged;
 
@@ -70,7 +71,7 @@ internal sealed class DesktopWindow : Window
             ApplyFrameTheme(frameTheme);
         };
         StateChanged += (_, _) => UpdateWindowState();
-        IsVisibleChanged += (_, _) => UpdateReadoutSubscription();
+        IsVisibleChanged += (_, _) => UpdateWindowState();
         PreviewKeyDown += (_, args) =>
         {
             if (usageCard)
@@ -97,13 +98,14 @@ internal sealed class DesktopWindow : Window
     }
 
     string WindowMode => WindowState == WindowState.Maximized ? "maximized" : "normal";
+    bool WindowVisible => IsVisible && WindowState != WindowState.Minimized;
 
     void UpdateWindowState()
     {
         var maximized = WindowState == WindowState.Maximized;
         frame.Margin = maximized ? SystemParameters.WindowResizeBorderThickness : new Thickness(0);
         page.Margin = maximized ? new Thickness(0) : resizeBorder;
-        if (pageReady) Reply(new { kind = "window-state", state = WindowMode });
+        if (pageReady) Reply(new { kind = "window-state", state = WindowMode, visible = WindowVisible });
         UpdateReadoutSubscription();
     }
 
@@ -219,7 +221,7 @@ internal sealed class DesktopWindow : Window
         source.Split('#')[0] == Address;
 
     internal static bool AllowsCardOperation(string? kind, string? operation) =>
-        (kind, operation) is ("query", "usage") or ("window-command", "close");
+        (kind, operation) is ("query", "usage" or "poll-kimi-account") or ("window-command", "close");
 
     internal void SetCardTheme(string theme)
     {
@@ -276,7 +278,7 @@ internal sealed class DesktopWindow : Window
             if (kind == "ready")
             {
                 pageReady = true;
-                Reply(new { kind = "init", token = sessionToken, windowState = WindowMode, nativeDrag, theme = frameTheme });
+                Reply(new { kind = "init", token = sessionToken, windowState = WindowMode, visible = WindowVisible, nativeDrag, theme = frameTheme });
                 UpdateReadoutSubscription();
                 return;
             }
@@ -305,8 +307,14 @@ internal sealed class DesktopWindow : Window
             if(api=="show-settings"){SettingsRequested?.Invoke();result=new{status="opened"};}
             else if (api == "show-ai-settings")
             {
-                if (metric is not (null or "kimi" or "zcode" or "deepseek")) throw new ArgumentException("未知的 AI 账户平台。");
+                if (metric is not (null or "kimi" or "zcode" or "deepseek") && !Program.HasKimiSource(metric))
+                    throw new ArgumentException("未找到此账户来源，请刷新账本。");
                 AiSettingsRequested?.Invoke(metric);
+                result = new { status = "opened" };
+            }
+            else if (api == "connect-kimi-subscription" && metric is not null)
+            {
+                SubscriptionRequested?.Invoke(metric);
                 result = new { status = "opened" };
             }
             else if (api == "action" && metric == DataHub.MarkStallAction) result = hub.MarkStall();
@@ -320,7 +328,7 @@ internal sealed class DesktopWindow : Window
             else
             {
                 var generation = aiUsageGeneration;
-                result = await hub.QueryAsync(api, metric, hours);
+                result = api == "poll-kimi-account" && !WindowVisible ? await hub.QueryAsync("usage", "kimi-card") : await hub.QueryAsync(api, metric, hours);
                 if (api == "refresh-kimi-account" && generation == aiUsageGeneration) KimiQuotaUpdated?.Invoke(result);
             }
             Reply(new { id, result });
