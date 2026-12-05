@@ -499,6 +499,8 @@ public sealed class RuntimeHost : IDisposable
         await usage.DisposeAsync().ConfigureAwait(false);
         await additionalUsage.DisposeAsync().ConfigureAwait(false);
     }
+    public string? GetKnownKimiCliLabel(string identity) => additionalUsage.GetKnownKimiCliLabel(identity);
+
     public async Task<KimiSubscriptionTarget?> GetKimiSubscriptionTargetAsync(string id)
     {
         if (id is not ("kimi-primary" or "kimi-secondary") && !KimiWebAccounts.IsAccountId(id)) return null;

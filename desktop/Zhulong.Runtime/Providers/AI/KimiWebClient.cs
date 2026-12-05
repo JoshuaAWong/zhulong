@@ -26,12 +26,18 @@ public sealed class KimiDeviceAuthorization
     }
 
     public Uri VerificationUri { get; }
+    public string AccountId { get; } = KimiWebAccounts.NewAccountId();
     public string UserCode { get; }
     public DateTimeOffset ExpiresAt { get; }
     internal bool Domestic { get; }
     internal string DeviceCode { get; }
     internal int Interval { get; }
     internal TimeSpan Remaining => lifetime - Stopwatch.GetElapsedTime(started);
+
+    public static bool IsOfficialUri(Uri uri) => uri.IsAbsoluteUri && uri.Scheme == Uri.UriSchemeHttps &&
+        uri.IsDefaultPort && uri.UserInfo.Length == 0 &&
+        (uri.IdnHost is "kimi.com" or "kimi.ai" ||
+         uri.IdnHost.EndsWith(".kimi.com", StringComparison.Ordinal) || uri.IdnHost.EndsWith(".kimi.ai", StringComparison.Ordinal));
 }
 
 internal sealed record KimiWebTokens(string AccessToken, string RefreshToken, DateTimeOffset ExpiresAt);
@@ -43,7 +49,7 @@ public sealed class KimiWebAuthException : Exception
     {
         "auth_expired" => "Kimi 账户授权已失效，请重新绑定。",
         "not_configured" => "此账号已移除，请重新添加。",
-        "duplicate_account" => $"这个 Kimi 账号已绑定为「{boundLabel}」。要添加另一个账号，请在浏览器切换账号后重试。",
+        "duplicate_account" => $"这个 Kimi 账号已在「{boundLabel}」中使用。请在授权页切换到要添加的账号。",
         "account_mismatch" => "这次授权的是另一个 Kimi 账号。请重新授权此账号，或使用「绑定 Kimi 账号」。",
         "authorization_expired" => "Kimi 授权码已过期，请重新发起授权。",
         "authorization_denied" => "Kimi 授权未获同意。",
@@ -81,7 +87,7 @@ internal sealed class KimiWebClient(HttpClient client)
         var userCode = String(json, "user_code");
         var url = String(json, "verification_uri_complete") ?? String(json, "verification_uri");
         if (!IsCredential(deviceCode) || !IsCredential(userCode) ||
-            !Uri.TryCreate(url, UriKind.Absolute, out var uri) || !IsOfficialVerificationUri(uri))
+            !Uri.TryCreate(url, UriKind.Absolute, out var uri) || !KimiDeviceAuthorization.IsOfficialUri(uri))
             throw new KimiWebAuthException("unsupported");
         var expires = Math.Min(PositiveInt(json, "expires_in") ?? 900, MaxAuthorizationSeconds);
         var interval = Math.Min(PositiveInt(json, "interval") ?? 5, expires);
@@ -226,11 +232,6 @@ internal sealed class KimiWebClient(HttpClient client)
             _ => "unavailable"
         });
     }
-
-    static bool IsOfficialVerificationUri(Uri uri) => uri.Scheme == Uri.UriSchemeHttps &&
-        uri.IsDefaultPort && uri.UserInfo.Length == 0 &&
-        (uri.IdnHost is "kimi.com" or "kimi.ai" ||
-         uri.IdnHost.EndsWith(".kimi.com", StringComparison.Ordinal) || uri.IdnHost.EndsWith(".kimi.ai", StringComparison.Ordinal));
 
     static bool IsCredential(string? value) => value is { Length: > 0 and <= 4096 } && value.All(c => c is >= '!' and <= '~');
     static JsonElement Get(JsonElement value, string name) =>

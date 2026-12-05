@@ -20,11 +20,13 @@ public static class KimiWebAccounts
         LoadEntries(directory).Select(entry => entry.View).ToArray();
 
     public static Task<KimiWebAccount> BindAsync(string directory, KimiDeviceAuthorization flow,
-        string? label, string? replaceId, CancellationToken token) =>
-        BindAsync(Client, directory, flow, label, replaceId, token);
+        string? label, string? replaceId, CancellationToken token, Func<string, string?>? existingCliLabel = null) =>
+        BindAsync(Client, directory, flow, label, replaceId, token, existingCliLabel);
+
+    internal static string NewAccountId() => Prefix + Guid.NewGuid().ToString("N");
 
     internal static async Task<KimiWebAccount> BindAsync(KimiWebClient client, string directory,
-        KimiDeviceAuthorization flow, string? label, string? replaceId, CancellationToken token)
+        KimiDeviceAuthorization flow, string? label, string? replaceId, CancellationToken token, Func<string, string?>? existingCliLabel = null)
     {
         var credentials = await client.CompleteAsync(flow, token).ConfigureAwait(false);
         var identity = await client.ReadIdentityAsync(flow.Domestic, credentials.AccessToken, token).ConfigureAwait(false);
@@ -38,10 +40,13 @@ public static class KimiWebAccounts
             var duplicate = entries.Find(entry => entry.Id != replaceId && entry.Identity == identity.Identity);
             if (duplicate is not null)
                 throw new KimiWebAuthException("duplicate_account", duplicate.Label);
+            if (replaceId is null && existingCliLabel?.Invoke(identity.Identity) is { } cliLabel)
+                throw new KimiWebAuthException("duplicate_account", cliLabel);
             if (index >= 0 && entries[index].Identity != identity.Identity)
                 throw new KimiWebAuthException("account_mismatch");
 
-            var id = replaceId ?? Prefix + Guid.NewGuid().ToString("N");
+            var id = replaceId ?? flow.AccountId;
+            if (replaceId is null && entries.Any(entry => entry.Id == id)) throw new KimiWebAuthException("authorization_expired");
             var name = label?.Trim();
             if (string.IsNullOrEmpty(name))
             {
@@ -52,6 +57,7 @@ public static class KimiWebAccounts
             var updated = new Entry(id, name, flow.Domestic, identity.Identity, identity.PlanType, Guid.NewGuid());
             if (index < 0) entries.Add(updated);
             else entries[index] = updated;
+            token.ThrowIfCancellationRequested();
             SaveBinding(directory, id, entries, credentials.RefreshToken);
             ActiveTokens[(directory, id)] = credentials;
             return updated.View;

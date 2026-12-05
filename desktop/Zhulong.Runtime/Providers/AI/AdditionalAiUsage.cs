@@ -100,6 +100,7 @@ internal sealed class AdditionalAiUsage : IAsyncDisposable
             AiAccountPreferences? preferences = null;
             string? walletKeyVersion = null;
             Guid? kimiRevision = null;
+            DateTime? cliCredentialTime = null;
             try
             {
                 if (id == DeepSeek)
@@ -119,6 +120,7 @@ internal sealed class AdditionalAiUsage : IAsyncDisposable
                 else
                 {
                     var home = id == Primary ? primaryHome : secondaryHome;
+                    cliCredentialTime = KimiAccountClient.CredentialWriteTime(home);
                     result = Directory.Exists(home) ? await readKimi(home, token).ConfigureAwait(false)
                         : new("not_signed_in", null, null, []);
                 }
@@ -141,7 +143,7 @@ internal sealed class AdditionalAiUsage : IAsyncDisposable
             lock (gate)
             {
                 var now = DateTimeOffset.UtcNow;
-                var snapshot = new AccountSnapshot(result, now, preferences?.GlmKeyRevision ?? kimiRevision, preferences?.GlmDomestic, walletKeyVersion, attemptedAt, subscriptionState);
+                var snapshot = new AccountSnapshot(result, now, preferences?.GlmKeyRevision ?? kimiRevision, preferences?.GlmDomestic, walletKeyVersion, attemptedAt, subscriptionState, cliCredentialTime);
                 var temporaryFailure = result.State is "unavailable" or "timeout" || webKimi && result.State == "rate_limited";
                 if (temporaryFailure && accounts.TryGetValue(id, out var old))
                 {
@@ -152,7 +154,7 @@ internal sealed class AdditionalAiUsage : IAsyncDisposable
                         _ => result.Identity is not null && result.Identity == old.Reading.Identity && old.Reading.Windows.Count > 0 &&
                             (!webKimi || kimiRevision is not null && kimiRevision == old.Revision)
                     };
-                    if (reusable) snapshot = old with { Reading = old.Reading with { State = "stale" }, AttemptedAt = snapshot.AttemptedAt };
+                    if (reusable) snapshot = old with { Reading = old.Reading with { State = "stale" }, AttemptedAt = snapshot.AttemptedAt, CliCredentialTime = cliCredentialTime };
                 }
                 accounts[id] = snapshot;
             }
@@ -169,6 +171,23 @@ internal sealed class AdditionalAiUsage : IAsyncDisposable
         }
     }
 
+    internal string? GetKnownKimiCliLabel(string identity)
+    {
+        var primaryStamp = KimiAccountClient.CredentialWriteTime(primaryHome);
+        var secondaryStamp = KimiAccountClient.CredentialWriteTime(secondaryHome);
+        string? id;
+        lock (gate)
+        {
+            bool Matches(string source, DateTime? stamp) => stamp.HasValue && accounts.TryGetValue(source, out var snapshot) &&
+                snapshot.Reading.State is "ok" or "unsupported" && snapshot.Reading.Identity == identity &&
+                snapshot.CliCredentialTime == stamp;
+            id = Matches(Primary, primaryStamp) ? Primary : Matches(Secondary, secondaryStamp) ? Secondary : null;
+        }
+        if (id is null) return null;
+        var labels = AiAccountProfiles.Load(directory);
+        return id == Primary ? labels.KimiPrimary : labels.KimiSecondary;
+    }
+
     internal KimiSubscriptionTarget? SubscriptionTarget(string id)
     {
         if (KimiWebAccounts.IsAccountId(id))
@@ -178,11 +197,15 @@ internal sealed class AdditionalAiUsage : IAsyncDisposable
         }
         if (id is not (Primary or Secondary)) return null;
         var preferences = AiAccountProfiles.Load(directory);
+        var bound = KimiWebAccounts.LoadEntries(directory);
+        var primaryStamp = KimiAccountClient.CredentialWriteTime(primaryHome);
+        var stamp = id == Primary ? primaryStamp : KimiAccountClient.CredentialWriteTime(secondaryHome);
         lock (gate)
         {
-            var reading = accounts.GetValueOrDefault(id)?.Reading;
-            if (reading?.Identity is not { } identity || reading.State is not ("ok" or "unsupported") ||
-                id == Secondary && (sharedKimiHome || identity == accounts.GetValueOrDefault(Primary)?.Reading.Identity)) return null;
+            var snapshot = accounts.GetValueOrDefault(id);
+            var primary = accounts.GetValueOrDefault(Primary);
+            if (snapshot?.Reading.Identity is not { } identity || snapshot.CliCredentialTime != stamp || snapshot.Reading.State is not ("ok" or "unsupported") ||
+                bound.Any(entry => entry.Identity == identity) || id == Secondary && (sharedKimiHome || primary?.CliCredentialTime == primaryStamp && identity == primary?.Reading.Identity)) return null;
             return new(id, id == Primary ? preferences.KimiPrimary : preferences.KimiSecondary, identity);
         }
     }
@@ -204,25 +227,34 @@ internal sealed class AdditionalAiUsage : IAsyncDisposable
             try { if (!AiAccountProfiles.HasGlmKey(directory)) glmOverride = "not_configured"; }
             catch (Win32Exception) { glmOverride = "unavailable"; }
         }
+        var primaryStamp = KimiAccountClient.CredentialWriteTime(primaryHome);
+        var secondaryStamp = KimiAccountClient.CredentialWriteTime(secondaryHome);
         var now = DateTimeOffset.UtcNow;
         lock (gate)
         {
             var primary = accounts.GetValueOrDefault(Primary);
             var secondary = accounts.GetValueOrDefault(Secondary);
+            // CLI 目录可以换号；凭据文件变化后重新核实身份，再决定是否归并额度。
+            if (primary?.CliCredentialTime != primaryStamp) primary = null;
+            if (secondary?.CliCredentialTime != secondaryStamp) secondary = null;
             var plan = accounts.GetValueOrDefault(Glm);
             if (plan is not null && (plan.Revision != preferences.GlmKeyRevision || plan.Domestic != preferences.GlmDomestic)) plan = null;
             var wallet = accounts.GetValueOrDefault(DeepSeek);
             if (wallet?.WalletKeyVersion != walletKeyVersion) wallet = null;
-            var duplicate = primary?.Reading.Identity is { } identity && identity == secondary?.Reading.Identity;
+            var primaryWeb = primaryStamp.HasValue && primary?.Reading.Identity is { } primaryId ? webKimi.FirstOrDefault(e => e.Identity == primaryId)?.Id : null;
+            var secondaryWeb = secondaryStamp.HasValue && secondary?.Reading.Identity is { } secondaryId ? webKimi.FirstOrDefault(e => e.Identity == secondaryId)?.Id : null;
+            var sameCli = primaryStamp.HasValue && secondaryStamp.HasValue && primary?.Reading.Identity is { } identity && identity == secondary?.Reading.Identity;
+            var secondaryMatch = secondaryWeb ?? (sameCli ? Primary : null);
             var (kimiState, kimiReport) = kimi.Snapshot;
             var (secondState, secondReport) = secondKimi.Snapshot;
             var (glmState, glmReport) = glm.Snapshot;
             var kimiUsage = new { tool = "kimi", state = kimiState, report = kimiReport, accounts = new[]
                 {
-                    Account(Primary, preferences.KimiPrimary, "kimi_local_api", primary, now, null, null),
+                    Account(Primary, preferences.KimiPrimary, "kimi_local_api", primary, now, primaryWeb is null ? null : "duplicate_account", null,
+                        cliConfigured: primaryStamp.HasValue, duplicateOf: primaryWeb),
                     Account(Secondary, preferences.KimiSecondary, "kimi_local_api", secondary, now,
-                        duplicate ? "duplicate_account" : sharedKimiHome ? "duplicate_profile" : null,
-                        duplicate || sharedKimiHome ? null : secondReport, secondState)
+                        sharedKimiHome ? "duplicate_profile" : secondaryMatch is null ? null : "duplicate_account",
+                        sharedKimiHome ? null : secondReport, secondState, secondaryStamp.HasValue, secondaryMatch)
                 }.Concat(webKimi.Select(entry =>
                 {
                     var reading = accounts.GetValueOrDefault(entry.Id);
@@ -246,7 +278,7 @@ internal sealed class AdditionalAiUsage : IAsyncDisposable
     }
 
     object Account(string id, string label, string source, AccountSnapshot? snapshot,
-        DateTimeOffset now, string? overrideState, JsonElement? localReport, string? localState = null)
+        DateTimeOffset now, string? overrideState, JsonElement? localReport, string? localState = null, bool? cliConfigured = null, string? duplicateOf = null)
     {
         var reading = snapshot?.Reading;
         var state = AccountState(snapshot, now, overrideState);
@@ -266,7 +298,7 @@ internal sealed class AdditionalAiUsage : IAsyncDisposable
                 total_units = window.TotalUnits, used_units = window.UsedUnits, unit = window.Unit, source = window.Source, status
             };
         }).ToArray() : null;
-        return new { id, label, state, source, plan_type = overrideState is null ? reading?.PlanType : null,
+        return new { id, label, state, source, cli_configured = cliConfigured, duplicate_of = duplicateOf, plan_type = overrideState is null ? reading?.PlanType : null,
             subscription_state = overrideState is null ? snapshot?.SubscriptionState : null,
             fetched_at = overrideState is null && (reading?.Windows.Count > 0 || wallet is not null) ? snapshot?.Time : null,
             account_tokens = overrideState is null ? reading?.AccountTokens : null, windows,
@@ -295,7 +327,7 @@ internal sealed class AdditionalAiUsage : IAsyncDisposable
         stopping.Dispose();
     }
 
-    sealed record AccountSnapshot(ProviderAccountReading Reading, DateTimeOffset Time, Guid? Revision, bool? Domestic, string? WalletKeyVersion, long AttemptedAt, string? SubscriptionState);
+    sealed record AccountSnapshot(ProviderAccountReading Reading, DateTimeOffset Time, Guid? Revision, bool? Domestic, string? WalletKeyVersion, long AttemptedAt, string? SubscriptionState, DateTime? CliCredentialTime);
 
     sealed class LocalUsage(string database, string tool, string provider, Func<bool> exists,
         Func<UsageStore, CancellationToken, ScanResult> scan, IDisposable? source = null) : IDisposable

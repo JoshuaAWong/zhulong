@@ -1,6 +1,4 @@
 using System.ComponentModel;
-using System.Diagnostics;
-using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
@@ -13,12 +11,20 @@ internal sealed class AiAccountSettingsWindow : Window
 {
     readonly TabControl tabs = new();
     readonly Dictionary<string, TextBox> kimiAliases = new();
+    readonly KimiSubscriptionPages subscriptions;
+    readonly Func<string, string?>? existingCliLabel;
+    readonly StackPanel kimiAddForm = new() { Margin = new Thickness(0, 12, 0, 0) };
+    readonly Button addKimi = Button("在烛龙内登录");
 
     public event Action<string?>? AccountsChanged;
     public event Action<string>? KimiAccountRemoved;
 
-    public AiAccountSettingsWindow(string directory)
+    public AiAccountSettingsWindow(string directory) : this(directory, new KimiSubscriptionPages(directory)) { }
+
+    public AiAccountSettingsWindow(string directory, KimiSubscriptionPages subscriptions, Func<string, string?>? existingCliLabel = null)
     {
+        this.subscriptions = subscriptions;
+        this.existingCliLabel = existingCliLabel;
         Title = "烛龙 · 管理 AI 账户";
         Width = 560; Height = 620; MinWidth = 470; MinHeight = 420;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
@@ -36,10 +42,18 @@ internal sealed class AiAccountSettingsWindow : Window
 
     internal void SelectProvider(string? provider)
     {
+        if (provider == "kimi-add") { BeginAddKimiAccount(); return; }
         tabs.SelectedIndex = provider switch { "zcode" => 1, "deepseek" => 2, _ => 0 };
         if (provider is not null && kimiAliases.TryGetValue(provider, out var input))
             Dispatcher.InvokeAsync(() => { input.BringIntoView(); input.Focus(); input.SelectAll(); },
                 System.Windows.Threading.DispatcherPriority.Input);
+    }
+
+    internal void BeginAddKimiAccount()
+    {
+        tabs.SelectedIndex = 0;
+        Dispatcher.InvokeAsync(() => { kimiAddForm.BringIntoView(); addKimi.Focus(); },
+            System.Windows.Threading.DispatcherPriority.Input);
     }
 
     static TabItem Tab(string title, Panel section)
@@ -204,8 +218,9 @@ internal sealed class AiAccountSettingsWindow : Window
         var accounts = new StackPanel();
         panel.Children.Add(accounts);
 
-        var form = new StackPanel { Margin = new Thickness(0, 12, 0, 0) };
+        var form = kimiAddForm;
         panel.Children.Add(form);
+        form.Children.Add(Heading("添加 Kimi 账号"));
         var label = new TextBox { MaxLength = 32, Margin = new Thickness(0, 2, 0, 6) };
         System.Windows.Automation.AutomationProperties.SetName(label, "账号备注（选填）");
         form.Children.Add(Note("账号备注（选填）"));
@@ -216,10 +231,9 @@ internal sealed class AiAccountSettingsWindow : Window
         region.Items.Add("Kimi · 国内");
         region.Items.Add("Kimi · 国际");
         region.SelectedIndex = 0;
-        var add = Button("新增网页账号");
         var addRow = new WrapPanel();
         addRow.Children.Add(region);
-        addRow.Children.Add(add);
+        addRow.Children.Add(addKimi);
         form.Children.Add(addRow);
 
         var authorization = new StackPanel { Visibility = Visibility.Collapsed };
@@ -230,13 +244,7 @@ internal sealed class AiAccountSettingsWindow : Window
             Margin = new Thickness(0, 0, 0, 8) };
         System.Windows.Automation.AutomationProperties.SetName(code, "Kimi 设备授权码");
         authorization.Children.Add(code);
-        authorization.Children.Add(Note("用所选账号登录并确认授权。若浏览器已登录其他账号，请复制链接，在无痕窗口或该账号的浏览器配置文件中打开。"));
-        var authActions = new WrapPanel();
-        var openPage = Button("打开 Kimi 授权页");
-        var copyLink = Button("复制授权链接");
-        authActions.Children.Add(openPage);
-        authActions.Children.Add(copyLink);
-        authorization.Children.Add(authActions);
+        authorization.Children.Add(Note("请在烛龙打开的 Kimi 官方页面登录要添加的账号，并确认授权。"));
 
         var cancel = Button("取消授权");
         cancel.HorizontalAlignment = HorizontalAlignment.Left;
@@ -246,7 +254,6 @@ internal sealed class AiAccountSettingsWindow : Window
         panel.Children.Add(status);
 
         CancellationTokenSource? pending = null;
-        string? verificationLink = null;
         var closed = false;
         Closed += (_, _) =>
         {
@@ -254,32 +261,7 @@ internal sealed class AiAccountSettingsWindow : Window
             pending?.Cancel();
         };
         cancel.Click += (_, _) => pending?.Cancel();
-        add.Click += async (_, _) => await BindAsync(region.SelectedIndex == 0, label.Text.Trim());
-        openPage.Click += (_, _) =>
-        {
-            if (verificationLink is null) return;
-            try
-            {
-                using var process = Process.Start(new ProcessStartInfo(verificationLink) { UseShellExecute = true });
-            }
-            catch (Exception error) when (error is Win32Exception or InvalidOperationException)
-            {
-                status.Text = "未能打开浏览器。请复制授权链接后手动打开。";
-            }
-        };
-        copyLink.Click += (_, _) =>
-        {
-            if (verificationLink is null) return;
-            try
-            {
-                Clipboard.SetText(verificationLink);
-                status.Text = "授权链接已复制，正在等待授权。";
-            }
-            catch (ExternalException)
-            {
-                status.Text = "剪贴板暂不可用，请重试或点「打开 Kimi 授权页」。";
-            }
-        };
+        addKimi.Click += async (_, _) => await BindAsync(region.SelectedIndex == 0, label.Text.Trim());
         ReloadAccounts();
         return panel;
 
@@ -292,13 +274,13 @@ internal sealed class AiAccountSettingsWindow : Window
                 status.BringIntoView();
                 var flow = await KimiWebAccounts.StartAsync(domestic, token);
                 token.ThrowIfCancellationRequested();
-                verificationLink = flow.VerificationUri.ToString();
                 code.Text = flow.UserCode;
                 authInfo.Text = $"设备授权码 · {flow.ExpiresAt.ToLocalTime():HH:mm} 前有效";
                 authorization.Visibility = Visibility.Visible;
                 authorization.BringIntoView();
-                status.Text = "正在等待完成浏览器授权…";
-                var account = await KimiWebAccounts.BindAsync(directory, flow, accountLabel, null, token);
+                status.Text = "正在等待 Kimi 官方页面确认授权…";
+                var account = await subscriptions.AuthorizeAsync(this, flow.AccountId, flow,
+                    ct => KimiWebAccounts.BindAsync(directory, flow, accountLabel, null, ct, existingCliLabel), token);
                 if (!closed) label.Clear();
                 return (account.Id, "已绑定「" + account.Label + "」，可回到账本查看额度。");
             });
@@ -320,7 +302,7 @@ internal sealed class AiAccountSettingsWindow : Window
                 }
                 AccountsChanged?.Invoke(result.AccountId);
             }
-            catch (OperationCanceledException) when (stop.IsCancellationRequested)
+            catch (OperationCanceledException)
             {
                 if (!closed) status.Text = "授权已取消。";
             }
@@ -328,14 +310,17 @@ internal sealed class AiAccountSettingsWindow : Window
             {
                 if (!closed) status.Text = error.Message;
             }
-            catch (Exception error) when (IsStorageError(error))
+            catch (InvalidOperationException error)
+            {
+                if (!closed) status.Text = error.Message;
+            }
+            catch (Exception error) when (error is not (OutOfMemoryException or StackOverflowException))
             {
                 if (!closed) status.Text = "Kimi 账户设置操作未完成，请重试。";
             }
             finally
             {
                 pending = null;
-                verificationLink = null;
                 if (!closed)
                 {
                     code.Clear();

@@ -129,13 +129,16 @@ const KimiCard = (() => {
     result.addEventListener("toggle",()=>{const s=selection.get(source);if(block.isConnected&&s)s.open=result.open;});
     return block;
   }
+  function quotaAccounts(accounts) {
+    const bound = accounts.filter(account => account.source === "kimi_web_oauth");
+    if (!bound.length) return accounts;
+    const cli = accounts.filter(account => account.source === "kimi_local_api" && account.cli_configured === true &&
+      !["duplicate_account", "duplicate_profile", "not_signed_in"].includes(account.state));
+    return bound.concat(cli.slice(0, Math.max(0, 2 - bound.length)));
+  }
   function quotaPolling(query, render, onError, allowRefresh) {
     let visible = false, generation = 0, timer;
-    function targets(snapshot) {
-      const accounts = snapshot?.provider_reports?.find(provider => provider.tool === "kimi")?.accounts || [];
-      const bound = accounts.filter(account => account.source === "kimi_web_oauth");
-      return bound.length ? bound : accounts;
-    }
+    const targets = snapshot => quotaAccounts(snapshot?.provider_reports?.find(provider => provider.tool === "kimi")?.accounts || []);
     async function poll(current) {
       let nextDelay = 60000;
       try {
@@ -199,5 +202,5 @@ const KimiCard = (() => {
     });
     if(bridge)bridge.postMessage({kind:"ready"});else status.textContent="请从烛龙桌面挂件打开用量卡。";
   }
-  return {dashboardReady,daily,openWindow,quotaPolling};
+  return {dashboardReady,daily,openWindow,quotaPolling,quotaAccounts};
 })();

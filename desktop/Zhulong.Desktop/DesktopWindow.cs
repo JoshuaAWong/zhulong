@@ -307,7 +307,7 @@ internal sealed class DesktopWindow : Window
             if(api=="show-settings"){SettingsRequested?.Invoke();result=new{status="opened"};}
             else if (api == "show-ai-settings")
             {
-                if (metric is not (null or "kimi" or "zcode" or "deepseek") && !Program.HasKimiSource(metric))
+                if (metric is not (null or "kimi" or "kimi-add" or "zcode" or "deepseek") && !Program.HasKimiSource(metric))
                     throw new ArgumentException("未找到此账户来源，请刷新账本。");
                 AiSettingsRequested?.Invoke(metric);
                 result = new { status = "opened" };

@@ -14,10 +14,16 @@ internal static class KimiAccountClient
     static readonly (string Name, long? Minutes)[] KnownWindows =
         [("limit5h", 300), ("limit7d", 10080), ("monthTotal", null), ("monthCode", null)];
 
+    internal static DateTime? CredentialWriteTime(string home)
+    {
+        var file = new FileInfo(Path.Combine(home, "credentials", "kimi-code.json"));
+        return file.Exists ? file.LastWriteTimeUtc : null;
+    }
+
     public static async Task<ProviderAccountReading> ReadAsync(string home, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        if (!File.Exists(Path.Combine(home, "credentials", "kimi-code.json"))) return Failed("not_signed_in");
+        if (CredentialWriteTime(home) is null) return Failed("not_signed_in");
         var executable = FindExecutable();
         if (executable is null) return Failed("cli_unavailable");
 

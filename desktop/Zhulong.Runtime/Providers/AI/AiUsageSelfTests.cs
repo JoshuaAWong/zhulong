@@ -16,6 +16,11 @@ public static class AiUsageSelfTests
         var primary = Path.Combine(directory, "kimi-primary");
         var secondary = AiAccountProfiles.SecondaryKimiHome(directory);
         Directory.CreateDirectory(primary); Directory.CreateDirectory(secondary);
+        foreach (var cli in new[] { primary, secondary })
+        {
+            var credentials = Directory.CreateDirectory(Path.Combine(cli, "credentials"));
+            File.WriteAllText(Path.Combine(credentials.FullName, "kimi-code.json"), "{}", Encoding.UTF8);
+        }
         var now = DateTimeOffset.UtcNow;
         var primaryRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var calls = new List<string>();
@@ -106,6 +111,8 @@ public static class AiUsageSelfTests
     static async Task TestMonthlySubscriptionAsync(string directory, Action<bool, string> check)
     {
         var home = Directory.CreateDirectory(Path.Combine(directory, "primary")).FullName;
+        var credential = Path.Combine(Directory.CreateDirectory(Path.Combine(home, "credentials")).FullName, "kimi-code.json");
+        File.WriteAllText(credential, "{}", Encoding.UTF8);
         var identity = "first-account";
         var reset = DateTimeOffset.UtcNow.AddDays(13);
         var webCalls = 0;
@@ -128,6 +135,10 @@ public static class AiUsageSelfTests
             return JsonSerializer.SerializeToElement(source.Report(kimiOnly: true))[0].GetProperty("accounts")[0];
         }
         var monthly = (await Refresh()).GetProperty("windows")[2];
+        check(source.GetKnownKimiCliLabel(identity) == AiAccountProfiles.Load(directory).KimiPrimary &&
+            source.GetKnownKimiCliLabel("different-account") is null, "新增账号只提示已经确认的同一 CLI 身份");
+        File.SetLastWriteTimeUtc(credential, DateTime.UtcNow.AddMinutes(-5));
+        check(source.GetKnownKimiCliLabel(identity) is null, "CLI 登录文件变更后旧身份不能阻止新增账号");
         check(monthly.GetProperty("name").GetString() == "monthTotal" && monthly.GetProperty("source").GetString() == "kimi_subscription_page" &&
             monthly.GetProperty("remaining_percent").GetDouble() == 69.34 && monthly.GetProperty("resets_at").GetDateTimeOffset() == reset,
             "订阅页月度总使用量应换算为剩余额度，并保留该页的重置时间");
@@ -326,7 +337,9 @@ public static class AiUsageSelfTests
         var client = new KimiWebClient(http);
         var token = CancellationToken.None;
         var reset = DateTimeOffset.UtcNow.AddHours(4);
-        async Task<KimiWebAccount> Bind(bool domestic, string label, string login, string user, string? replace = null)
+        string? reservedId = null;
+        async Task<KimiWebAccount> Bind(bool domestic, string label, string login, string user, string? replace = null,
+            Func<string, string?>? existingCli = null)
         {
             var host = domestic ? "kimi.com" : "kimi.ai";
             var auth = $"https://auth.{host}/api/oauth";
@@ -347,12 +360,17 @@ public static class AiUsageSelfTests
                 user_id = user, region = domestic ? "REGION_CN" : "REGION_GLOBAL", user_level_name = "Allegro"
             }, bearer: "access-" + login);
             var flow = await client.StartAsync(domestic, token);
-            return await KimiWebAccounts.BindAsync(client, data, flow, label, replace, token);
+            reservedId = flow.AccountId;
+            var result = await KimiWebAccounts.BindAsync(client, data, flow, label, replace, token, existingCli);
+            check(result.Id == (replace ?? flow.AccountId), "新增绑定应保留授权窗口的账号 ID，重新授权须保留原 ID");
+            return result;
         }
         try
         {
-            var first = await Bind(true, "初始备注", "first", "fixture-kimi-user-first");
-            var second = await Bind(false, "国际额度", "second", "fixture-kimi-user-second");
+            var existingCliIdentity = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes("kimi-code:REGION_CN:fixture-cli")));
+            string? CliLabel(string identity) => identity == existingCliIdentity ? "本机工作号" : null;
+            var first = await Bind(true, "初始备注", "first", "fixture-kimi-user-first", existingCli: CliLabel);
+            var second = await Bind(false, "国际额度", "second", "fixture-kimi-user-second", existingCli: CliLabel);
             check(first.Id != second.Id && KimiWebAccounts.Load(data).SequenceEqual([first, second]),
                 "两个 Kimi 网页授权须带独立本地账号和备注");
             var original = KimiWebAccounts.LoadEntries(data)[0];
@@ -366,6 +384,11 @@ public static class AiUsageSelfTests
             catch (KimiWebAuthException error) when (error.State == "duplicate_account") { blocked = error.Message.Contains(first.Label); }
             check(blocked && KimiWebAccounts.Load(data).SequenceEqual([first, second]),
                 "同一 Kimi 用户即使换发凭据也不得重复绑定");
+            blocked = false;
+            try { await Bind(true, "新的备注", "duplicate-cli", "fixture-cli", existingCli: CliLabel); }
+            catch (KimiWebAuthException error) when (error.State == "duplicate_account") { blocked = error.Message.Contains("本机工作号"); }
+            check(blocked && reservedId is not null && AiAccountProfiles.ReadKey(data, reservedId, out _) is null &&
+                KimiWebAccounts.Load(data).SequenceEqual([first, second]), "官方身份与 CLI 相同须提示已有备注，预留 ID 不保存凭据或记录");
             var mismatch = false;
             try { await Bind(true, "错误切换", "mismatch", "fixture-kimi-other-user", first.Id); }
             catch (KimiWebAuthException error) when (error.State == "account_mismatch") { mismatch = true; }
@@ -406,7 +429,27 @@ public static class AiUsageSelfTests
             check(!metadata.Contains("refresh-", StringComparison.Ordinal) && !metadata.Contains("access-", StringComparison.Ordinal) &&
                 !metadata.Contains("fixture-kimi-user", StringComparison.Ordinal), "账号元数据不得保存明文身份或令牌");
 
-            await using var source = new AdditionalAiUsage(data, Path.Combine(data, "missing-kimi"), Path.Combine(data, "missing-zcode"), kimiWebClient: client);
+            var cliHome = Path.Combine(data, "fixture-cli");
+            var credentialDirectory = Directory.CreateDirectory(Path.Combine(cliHome, "credentials"));
+            var credential = Path.Combine(credentialDirectory.FullName, "kimi-code.json");
+            File.WriteAllText(credential, "{}", Encoding.UTF8);
+            string? cliIdentity = "different-cli-account";
+            await using var source = new AdditionalAiUsage(data, cliHome, Path.Combine(data, "missing-zcode"),
+                readKimi: (_, _) => Task.FromResult(new ProviderAccountReading("ok", cliIdentity, null, [new("limit5h", 25, reset)])), kimiWebClient: client);
+            JsonElement CliRow() => JsonSerializer.SerializeToElement(source.Report(kimiOnly: true))[0].GetProperty("accounts")[0];
+            await source.RefreshAccountAsync("kimi-primary", token);
+            check(CliRow().GetProperty("cli_configured").GetBoolean() && CliRow().GetProperty("windows").GetArrayLength() == 1 &&
+                CliRow().GetProperty("duplicate_of").ValueKind == JsonValueKind.Null, "不同身份的主 CLI 和网页账号各保留自身额度");
+            cliIdentity = a.Reading.Identity;
+            await source.RefreshAccountAsync("kimi-primary", token);
+            check(CliRow().GetProperty("state").GetString() == "duplicate_account" && CliRow().GetProperty("duplicate_of").GetString() == first.Id &&
+                CliRow().GetProperty("windows").ValueKind == JsonValueKind.Null, "CLI 与已绑定网页同号时额度归并到网页卡");
+            File.SetLastWriteTimeUtc(credential, File.GetLastWriteTimeUtc(credential).AddMinutes(1));
+            check(CliRow().GetProperty("state").GetString() == "not_checked" && CliRow().GetProperty("duplicate_of").ValueKind == JsonValueKind.Null,
+                "CLI 目录换号后，旧身份不能继续将新账号隐藏为重复");
+            cliIdentity = null;
+            await source.RefreshAccountAsync("kimi-primary", token);
+            check(CliRow().GetProperty("duplicate_of").ValueKind == JsonValueKind.Null, "身份未知时不得判定 CLI 与网页重复");
             var panel = JsonSerializer.SerializeToElement(source.Report())[0].GetProperty("accounts");
             check(panel.EnumerateArray().Any(row => row.GetProperty("id").GetString() == first.Id &&
                 row.GetProperty("label").GetString() == first.Label && row.GetProperty("source").GetString() == "kimi_web_oauth") &&

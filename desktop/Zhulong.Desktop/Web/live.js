@@ -1039,22 +1039,28 @@
   }
   function renderProviderAccounts(label, walletOnly, accounts, provider, report) {
     const isKimi = selectedTool === "kimi";
+    const openAddKimi = () => request("show-ai-settings", { metric: "kimi-add" }).catch(error => { usageStatus.textContent = error.message; });
     const active = document.activeElement;
     const focusedSource = active?.closest(".kimi-daily")?.dataset.kimiSource;
     const focusedDate = active?.dataset.date;
     const hasKimiBindings = isKimi && accounts.some(account => account.source === "kimi_web_oauth");
+    const quotaAccounts = isKimi ? KimiCard.quotaAccounts(accounts) : accounts;
     const cliWasOpen = quotaSection.querySelector(".provider-cli-sources")?.open;
     const quotaHeading = node("div", undefined, "live-quota-heading");
     quotaHeading.append(node("h2", walletOnly ? "钱包余额" : label + " 账户额度"));
     if (nativeBridge && !cardOnly) {
       const actions = node("div");
       if (isKimi && accounts.length) {
-        const targets = accounts.filter(account => account.id && (!hasKimiBindings || account.source === "kimi_web_oauth"));
         const update = node("button", "更新全部额度", "text-button");
         update.dataset.providerRefresh = "true";
         update.disabled = usageBusy;
-        update.addEventListener("click", () => refreshKimiAccounts(targets));
+        update.addEventListener("click", () => refreshKimiAccounts(quotaAccounts));
         actions.append(update);
+      }
+      if (isKimi) {
+        const add = node("button", hasKimiBindings ? "添加账号" : "添加第二账号", "text-button");
+        add.addEventListener("click", openAddKimi);
+        actions.append(add);
       }
       const manage = node("button", "管理账户", "text-button");
       manage.addEventListener("click", () => request("show-ai-settings", { metric: selectedTool }).catch(error => { usageStatus.textContent = error.message; }));
@@ -1067,7 +1073,7 @@
     for (const account of accounts) {
       const card = node("article", undefined, "provider-account");
       const isKimiBinding = isKimi && account.source === "kimi_web_oauth";
-      const cardGroup = cliCards && !isKimiBinding ? cliCards : cards;
+      const cardGroup = cliCards && !quotaAccounts.includes(account) ? cliCards : cards;
       const head = node("div", undefined, "provider-account-head");
       const windows = Array.isArray(account.windows) ? account.windows : [];
       head.append(node("h3", account.label || "账户"));
@@ -1103,7 +1109,14 @@
         card.append(node("p", "在「管理账户」删除过期绑定，再新增网页账号。", "fine-print"));
       }
       if (nativeBridge && !cardOnly && isKimi && !isKimiBinding && account.state === "duplicate_account") {
-        card.append(node("p", "在「管理账户」展开「本机 CLI 来源」，点「打开第二账号的 Kimi CLI」，输入 /logout。再点「登录第二账号」，用无痕窗口打开授权链接，授权后更新额度。", "fine-print"));
+        const owner = accounts.find(row => row.id === account.duplicate_of);
+        if (owner) card.append(node("p", "与「" + owner.label + "」为同一账号，额度见该账号卡。", "fine-print"));
+      }
+      if (nativeBridge && !cardOnly && account.id === "kimi-secondary" && !hasKimiBindings &&
+          ["duplicate_account", "duplicate_profile", "not_signed_in", "cli_unavailable"].includes(account.state)) {
+        const login = node("button", "在烛龙内登录第二账号", "text-button");
+        login.addEventListener("click", openAddKimi);
+        card.append(login);
       }
       if (walletOnly) {
         renderWallet(card, balances, account.is_available, account.id);

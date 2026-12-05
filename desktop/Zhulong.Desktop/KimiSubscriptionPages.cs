@@ -12,7 +12,7 @@ using Zhulong.Runtime.Providers.AI;
 
 namespace Zhulong.Desktop;
 
-internal sealed class KimiSubscriptionPages(string dataDirectory)
+internal sealed partial class KimiSubscriptionPages(string dataDirectory)
 {
     const string QuotaPage = "https://www.kimi.com/settings/subscription?tab=quota";
     sealed record Session(bool Interactive, CancellationTokenSource Stop)
@@ -27,9 +27,23 @@ internal sealed class KimiSubscriptionPages(string dataDirectory)
     // 目录槽位可以换登录；只有同一槽位的同一身份可复用上次确认的浏览器配置。
     static string Digest(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value))).ToLowerInvariant();
     static string Prefix(string id) => "ks-" + Digest(id)[..24] + "-";
-    static string Profile(string id, string identity) => Prefix(id) + Digest(identity)[..32];
+    string Profile(string id, string identity)
+    {
+        var login = Prefix(id) + "oauth";
+        return Directory.Exists(Path.Combine(pairs, login)) ? login : Prefix(id) + Digest(identity)[..32];
+    }
+    string Marker(string profile, string identity) => Path.Combine(pairs, profile,
+        profile.EndsWith("-oauth", StringComparison.Ordinal) ? "confirmed-" + Digest(identity)[..32] : "confirmed");
     public bool IsPaired(string id, string identity) => !string.IsNullOrWhiteSpace(identity) &&
-        File.Exists(Path.Combine(pairs, Profile(id, identity), "confirmed"));
+        File.Exists(Marker(Profile(id, identity), identity));
+
+    void RevokeConfirmations(string profile)
+    {
+        confirmedReadings.Remove(profile);
+        var directory = Path.Combine(pairs, profile);
+        if (Directory.Exists(directory))
+            foreach (var marker in Directory.EnumerateFiles(directory, "confirmed*")) File.Delete(marker);
+    }
 
     public Task<KimiSubscriptionReading> ConnectAsync(Window? owner, string id, string label, string identity, CancellationToken token) =>
         OpenAsync(owner, id, identity, label, token);
@@ -46,15 +60,12 @@ internal sealed class KimiSubscriptionPages(string dataDirectory)
         foreach (var session in active) session.Stop.Cancel();
         if (!Directory.Exists(pairs)) return;
         var owned = Directory.GetDirectories(pairs, prefix + "*").Select(Path.GetFileName).OfType<string>()
-            .Where(p => p.Length == prefix.Length + 32 && p[prefix.Length..].All(char.IsAsciiHexDigit)).ToArray();
-        foreach (var profile in owned)
-        {
-            confirmedReadings.Remove(profile);
-            File.Delete(Path.Combine(pairs, profile, "confirmed"));
-        }
+            .Where(p => p == prefix + "oauth" || p.Length == prefix.Length + 32 && p[prefix.Length..].All(char.IsAsciiHexDigit)).ToArray();
+        foreach (var profile in owned) RevokeConfirmations(profile);
         await Task.WhenAll(active.Select(s => s.Finished.Task));
         foreach (var profile in owned)
         {
+            if (!Directory.Exists(Path.Combine(pairs, profile))) continue;
             // WebView2 负责删除此命名配置的登录数据；不操作浏览器目录和其他账号。
             var env = await CoreWebView2Environment.CreateAsync(null, Path.Combine(dataDirectory, "cache", "WebView"));
             var options = env.CreateCoreWebView2ControllerOptions();
@@ -86,7 +97,7 @@ internal sealed class KimiSubscriptionPages(string dataDirectory)
         }
         if (confirmedReadings.Remove(profile, out var recent) && !interactive &&
             Stopwatch.GetElapsedTime(recent.Time) < TimeSpan.FromSeconds(15)) return recent.Reading;
-        var marker = Path.Combine(pairs, profile, "confirmed");
+        var marker = Marker(profile, identity);
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token);
         var session = new Session(interactive, lifetime);
         inUse.Add(profile, session);
@@ -131,26 +142,11 @@ internal sealed class KimiSubscriptionPages(string dataDirectory)
             }
             window.Show();
             var ct = lifetime.Token;
-            var env = await CoreWebView2Environment.CreateAsync(null, Path.Combine(dataDirectory, "cache", "WebView")).WaitAsync(ct);
-            var options = env.CreateCoreWebView2ControllerOptions();
-            options.ProfileName = profile;
-            await view.EnsureCoreWebView2Async(env, options).WaitAsync(ct);
-            var core = view.CoreWebView2;
-            core.Settings.AreHostObjectsAllowed = false;
-            core.Settings.IsWebMessageEnabled = false;
-            core.Settings.AreDevToolsEnabled = false;
-            core.Settings.IsPasswordAutosaveEnabled = false;
-            core.NavigationStarting += (_, e) => e.Cancel = !Official(e.Uri);
-            core.NewWindowRequested += (_, e) =>
-            {
-                e.Handled = true;
-                if (interactive && Official(e.Uri)) core.Navigate(e.Uri);
-            };
-            core.DownloadStarting += (_, e) => e.Cancel = true;
+            var core = await OpenOfficialViewAsync(view, profile, interactive, ct);
             var loaded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             core.NavigationCompleted += (_, _) => loaded.TrySetResult();
             // 可见窗口允许重新登录；只有亲自核对后才重新启用这个配置。
-            if (interactive) File.Delete(marker);
+            if (interactive) RevokeConfirmations(profile);
             core.Navigate(QuotaPage);
             if (!interactive)
             {
@@ -198,14 +194,12 @@ internal sealed class KimiSubscriptionPages(string dataDirectory)
 
     static bool IsPageError(Exception error) => error is IOException or UnauthorizedAccessException or COMException or
         InvalidOperationException or JsonException or NotSupportedException;
-    static bool Official(string url) => Uri.TryCreate(url, UriKind.Absolute, out var uri) &&
-        uri.Scheme == "https" && uri.IsDefaultPort && uri.UserInfo.Length == 0 &&
-        (uri.IdnHost == "kimi.com" || uri.IdnHost.EndsWith(".kimi.com", StringComparison.Ordinal));
+    static bool Official(string url) => Uri.TryCreate(url, UriKind.Absolute, out var uri) && KimiDeviceAuthorization.IsOfficialUri(uri);
 
     static async Task<KimiSubscriptionReading> ProbeAsync(CoreWebView2 core, CancellationToken token)
     {
         if (Official(core.Source) && Uri.TryCreate(core.Source, UriKind.Absolute, out var location) &&
-            (location.IdnHost == "auth.kimi.com" || location.Segments.Any(s => s.TrimEnd('/') is "login" or "signin"))) return new("login_required");
+            (location.IdnHost is "auth.kimi.com" or "auth.kimi.ai" || location.Segments.Any(s => s.TrimEnd('/') is "login" or "signin"))) return new("login_required");
         if (!SubscriptionUri(core.Source)) return new("unavailable");
         var json = await core.ExecuteScriptAsync(KimiSubscriptionText.Script).WaitAsync(token);
         if (!SubscriptionUri(core.Source)) return new("unavailable");

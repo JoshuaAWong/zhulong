@@ -483,20 +483,19 @@ internal static class Program
         if (quitting) return;
         if (aiSettingsWindow is null)
         {
-            aiSettingsWindow = new AiAccountSettingsWindow(directory);
+            aiSettingsWindow = new AiAccountSettingsWindow(directory, subscriptions!, hub!.GetKnownKimiCliLabel);
             aiSettingsWindow.KimiAccountRemoved += async id =>
                 await NativeAsync(() => subscriptions?.ForgetAsync(id) ?? Task.CompletedTask);
             aiSettingsWindow.AccountsChanged += async id => await NativeAsync(() => UpdateAccountWindowsAsync(id));
             aiSettingsWindow.Closed += (_, _) => aiSettingsWindow = null;
-            aiSettingsWindow.SelectProvider(provider);
             aiSettingsWindow.Show();
         }
         else
         {
             if (aiSettingsWindow.WindowState == WindowState.Minimized) aiSettingsWindow.WindowState = WindowState.Normal;
-            aiSettingsWindow.SelectProvider(provider);
             aiSettingsWindow.Activate();
         }
+        aiSettingsWindow.SelectProvider(provider);
     }
 
     static void OpenSettings()
