@@ -379,7 +379,8 @@ internal sealed class AdditionalAiUsage : IAsyncDisposable
                 remaining_percent = (status == "fresh" || window.Retained) && window.UsedPercent is { } used ? Math.Clamp(100 - used, 0, 100) : (double?)null,
                 resets_at = window.ResetsAt, remaining_seconds = seconds, window_minutes = window.WindowMinutes,
                 total_units = window.TotalUnits, used_units = window.UsedUnits, unit = window.Unit, source = window.Source, status,
-                fetched_at = window.FetchedAt, retained = window.Retained
+                fetched_at = window.FetchedAt ?? (source is "kimi_web_oauth" or "kimi_local_api" ? snapshot?.Time : null),
+                retained = window.Retained
             };
         }).ToArray() : null;
         return new { id, label, state, source, cli_configured = cliConfigured, duplicate_of = duplicateOf, plan_type = overrideState is null ? reading?.PlanType : null,

@@ -590,12 +590,15 @@ public static class AiUsageSelfTests
         } }, bearer: "access-next");
         windows = await Read();
         var retainedMonth = windows["monthTotal"];
+        var shortWindowTime = Row().GetProperty("fetched_at").GetDateTimeOffset();
         check(retainedMonth.GetProperty("retained").GetBoolean() && retainedMonth.GetProperty("status").GetString() == "stale" &&
             retainedMonth.GetProperty("remaining_percent").GetDouble() == 60 &&
             retainedMonth.GetProperty("resets_at").GetDateTimeOffset() == originalMonth.GetProperty("resets_at").GetDateTimeOffset() &&
             retainedMonth.GetProperty("fetched_at").GetDateTimeOffset() == originalMonth.GetProperty("fetched_at").GetDateTimeOffset() &&
             windows["limit5h"].GetProperty("remaining_percent").GetDouble() == 89 &&
             windows["limit7d"].GetProperty("remaining_percent").GetDouble() == 73 &&
+            windows["limit5h"].GetProperty("fetched_at").GetDateTimeOffset() == shortWindowTime &&
+            windows["limit7d"].GetProperty("fetched_at").GetDateTimeOffset() == shortWindowTime &&
             !windows["limit7d"].GetProperty("retained").GetBoolean(),
             "订阅页失败时保留完整的旧月额度及原更新时间，周和五小时使用本轮接口读数");
         page = new("ok", null, reset.AddDays(9), new(0, reset), new(35, reset.AddDays(2)));

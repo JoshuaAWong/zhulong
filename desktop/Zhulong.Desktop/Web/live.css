@@ -40,6 +40,12 @@ html[data-live] .ledger>h2:not(:first-child) { margin-top:28px; }
 .quota-ink[data-ink-level="100"] .quota-ink-fill { clip-path:none; mask-image:none; }
 .quota-ink[data-ink-level="100"] .quota-ink-fill::after { display:none; }
 .quota-ink[data-ink-level="unknown"] { background:none; border-block-end:1px dashed color-mix(in srgb,var(--chart) 36%,transparent); }
+.quota-ink-paced::after {
+  content:""; position:absolute; z-index:1; inset-block:0;
+  inset-inline-start:clamp(2px,var(--quota-pace),calc(100% - 2px));
+  width:2px; transform:translateX(-50%);
+  background:var(--surface); box-shadow:0 0 0 1px var(--ink);
+}
 .quota-ink-wallet { background:color-mix(in srgb,var(--gold) 35%,var(--surface)); }
 .live-quota-window .quota-wallet-key { margin-top:2px; }
 @media (prefers-reduced-motion:no-preference) {
@@ -369,6 +375,24 @@ html[data-live] .token-breakdown h3 { margin-top:18px; font-size:14px; }
 .provider-account-actions { display:flex; flex-wrap:wrap; align-items:center; gap:4px 12px; }
 .provider-account>.fine-print { margin-top:6px; overflow-wrap:anywhere; }
 .provider-account .live-quota-window { margin-top:8px; padding:8px 10px; }
+.kimi-quota-legend { margin-top:7px; }
+.kimi-quota-nest { --kimi-week-tone:#356a75; }
+[data-theme="dark"] .kimi-quota-nest { --kimi-week-tone:#a6cfdc; }
+.kimi-quota-nest .live-quota-window[data-kimi-period] {
+  --kimi-period-tone:var(--chart);
+  display:block; min-width:0; padding:9px clamp(7px,1.25vw,12px);
+  border:1px solid color-mix(in srgb,var(--kimi-period-tone) 24%,var(--line));
+  border-inline-start:3px solid var(--kimi-period-tone);
+  border-radius:10px;
+  background:color-mix(in srgb,var(--kimi-period-tone) 8%,var(--surface));
+}
+.kimi-quota-nest .live-quota-window[data-kimi-period="limit7d"] { --kimi-period-tone:var(--kimi-week-tone); }
+.kimi-quota-nest .live-quota-window[data-kimi-period="limit5h"] { --kimi-period-tone:var(--gold); }
+.kimi-quota-nest .live-quota-window[data-kimi-period] > .quota-ink { --chart:var(--kimi-period-tone); }
+.kimi-quota-period-head { display:flex; align-items:baseline; justify-content:space-between; flex-wrap:wrap; gap:3px 10px; }
+.kimi-quota-period-head h4 { margin:0; font:inherit; font-weight:700; color:var(--kimi-period-tone); }
+.kimi-quota-period-head strong { font-variant-numeric:tabular-nums; }
+.kimi-quota-read-at { color:var(--muted); font-variant-numeric:tabular-nums; }
 .provider-local-sessions { margin-top:9px; }
 .provider-local-sessions summary { cursor:pointer; color:var(--chart); font-size:12px; }
 

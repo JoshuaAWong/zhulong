@@ -83,6 +83,7 @@
   }
   const quotaSection = node("section", undefined, "panel live-quota");
   const toolNames = { codex: "Codex", kimi: "Kimi Code", zcode: "GLM（ZCode）", deepseek: "DeepSeek" };
+  const kimiQuotaPeriods = ["monthTotal", "limit7d", "limit5h"];
   let selectedTool = cardOnly ? "kimi" : "codex";
   const tokenUnitKey = "zhulong-token-units";
   const tokenUnits = { chinese: [[100_000_000n, "亿"], [10_000n, "万"]], international: [[1_000_000_000n, "B"], [1_000_000n, "M"]] };
@@ -797,8 +798,10 @@
     const wrap = node("div", undefined, "table-wrap live-session-table"); wrap.append(table); return wrap;
   }
   function countdown() {
+    const now = Date.now();
     quotaRows.forEach(item => {
-      const remaining = Math.max(0, Math.ceil((Date.parse(item.reset) - Date.now()) / 1000));
+      const secondsLeft = (item.reset - now) / 1000;
+      const remaining = Math.max(0, Math.ceil(secondsLeft));
       if (!Number.isFinite(remaining)) { item.target.textContent = "重置时间未知"; return; }
       if (item.timeBar) item.timeBar.value = Math.min(remaining, item.timeBar.max);
       if (!remaining) {
@@ -806,12 +809,22 @@
         if (item.periodState && item.periodState.textContent !== "待新读数") item.periodState.textContent = "待新读数";
         item.timeBar?.setAttribute("aria-valuetext", "已到重置时间");
         item.summary.textContent = item.expiredSummary;
+        item.ink.classList.remove("quota-ink-paced");
+        item.ink.style.removeProperty("--quota-pace");
+        item.ink.removeAttribute("title");
         setQuotaInkLevel(item.ink, null);
         return;
       }
       const days = Math.floor(remaining / 86400), hours = Math.floor(remaining % 86400 / 3600), minutes = Math.floor(remaining % 3600 / 60), seconds = remaining % 60;
       item.target.textContent = "还需 " + (days ? days + "天 " : "") + hours + "小时 " + minutes + "分 " + seconds + "秒";
-      item.timeBar?.setAttribute("aria-valuetext", item.target.textContent);
+      if (item.timeBar) {
+        const expected = Math.min(100, secondsLeft / item.timeBar.max * 100);
+        const paceLabel = "匀速参考剩余 " + number(expected, 2) + "%";
+        item.ink.style.setProperty("--quota-pace", expected + "%");
+        item.ink.classList.add("quota-ink-paced");
+        item.ink.title = paceLabel;
+        item.timeBar.setAttribute("aria-valuetext", item.target.textContent + "，" + paceLabel);
+      }
     });
   }
 
@@ -921,6 +934,8 @@
     const used = window.used_percent;
     const reset = Date.parse(window.resets_at);
     const kimi = selectedTool === "kimi";
+    const nested = kimi && kimiQuotaPeriods.includes(window.name);
+    if (nested) row.dataset.kimiPeriod = window.name;
     const isKimiMonth = kimi && window.name === "monthTotal";
     const retained = isKimiMonth && window.retained === true;
     const resetPassed = reset <= Date.now();
@@ -934,12 +949,19 @@
       if (value > 99.99 && value < 100) return ">99.99%";
       return number(value, 2) + "%";
     }
-    const label = duration + (kimi && window.status === "stale" || retained ? " · 上次已用 " : " · 已用 ") + quotaPercent(used);
+    const usageLabel = (kimi && window.status === "stale" || retained ? "上次已用 " : "已用 ") + quotaPercent(used);
+    const label = nested ? usageLabel : duration + " · " + usageLabel;
     const summary = node("strong", label + (retained ? " · 上次剩余 " : " · 剩余 ") + quotaPercent(remaining));
-    const expiredSummary = retained ? duration + " · 上次剩余 " + quotaPercent(remaining) + " · 当前额度待更新"
-      : (kimi ? duration + " · 已到重置时间" : label) + " · 剩余未知";
+    const prefix = nested ? "" : duration + " · ";
+    const expiredSummary = retained ? prefix + "上次剩余 " + quotaPercent(remaining) + " · 当前额度待更新"
+      : (kimi ? prefix + "已到重置时间" : label) + " · 剩余未知";
     const ink = quotaInk(resetPassed ? null : remaining, key);
-    row.append(summary, ink);
+    if (nested) {
+      const head = node("div", undefined, "kimi-quota-period-head");
+      head.append(node("h4", duration), summary);
+      row.append(head);
+    } else row.append(summary);
+    row.append(ink);
     if (Number.isFinite(window.used_units) || Number.isFinite(window.total_units)) {
       const unit = window.unit ? " " + window.unit : "";
       const amount = node("p");
@@ -962,12 +984,25 @@
       clock.hidden = !Number.isFinite(reset);
     }
     row.append(resetNote);
-    if (isKimiMonth && window.fetched_at) row.append(node("p", (retained ? "上次更新于 " : "更新于 ") + date(window.fetched_at)));
+    if (kimi && window.fetched_at) row.append(node("p", (retained || window.status === "stale" ? "上次更新于 " : "更新于 ") + date(window.fetched_at), "kimi-quota-read-at"));
     row.append(clock);
     const timeBar = kimi && Number.isFinite(reset) ? appendKimiTimeBar(row, window, monthly, duration) : null;
-    quotaRows.push({ target: clock, reset: window.resets_at, summary, ink, timeBar,
+    quotaRows.push({ target: clock, reset, summary, ink, timeBar,
       periodState: retained ? null : periodState, expiredSummary });
     group.append(row);
+    return row;
+  }
+  function renderKimiQuotaWindows(card, account, windows) {
+    const ordered = kimiQuotaPeriods.map(name => windows.find(window => window.name === name)).filter(Boolean);
+    if (ordered.length) {
+      const nest = node("div", undefined, "kimi-quota-nest");
+      card.append(nest);
+      let parent = nest;
+      for (const window of ordered) parent = quotaWindow(parent, window, JSON.stringify(["kimi", account.id, window.name]));
+    }
+    windows.forEach((window, index) => {
+      if (!ordered.includes(window)) quotaWindow(card, window, JSON.stringify(["kimi", account.id, window.name || index]));
+    });
   }
   function renderQuota(account, snapshots) {
     quotaSection.replaceChildren(node("h2", "套餐额度与重置"));
@@ -1176,10 +1211,12 @@
       accountTotal.append(count);
       if (count.dataset.tokenCount !== undefined) accountTotal.append(" Token");
       card.append(accountTotal);
-      windows.forEach((window, index) => quotaWindow(card, window, JSON.stringify([selectedTool, account.id, window.name || index])));
-      if (isKimi) kimiQuotaNotes(card, account, windows);
-      else if (!windows.length && account.state !== "duplicate_account") {
-        card.append(node("p", "剩余额度和重置时间未知。", "fine-print"));
+      if (isKimi) {
+        renderKimiQuotaWindows(card, account, windows);
+        kimiQuotaNotes(card, account, windows);
+      } else {
+        windows.forEach((window, index) => quotaWindow(card, window, JSON.stringify([selectedTool, account.id, window.name || index])));
+        if (!windows.length && account.state !== "duplicate_account") card.append(node("p", "剩余额度和重置时间未知。", "fine-print"));
       }
       if (isKimi && account.id === "kimi-secondary") card.append(KimiCard.daily(account.local_report, "独立 CLI 目录", account.id, formatTokens));
       if (account.local_report && !cardOnly) {
@@ -1191,7 +1228,12 @@
       } else if (!account.local_report && account.local_state) card.append(node("p", "本机来源 · " + providerState(account.local_state, false), "fine-print"));
       cardGroup.append(card);
     }
-    if (cards.childElementCount) quotaSection.append(cards);
+    if (cards.childElementCount) {
+      if (isKimi && cards.querySelector(".kimi-time-scale")) {
+        quotaSection.append(node("p", "额度条刻度表示按时间匀速消耗时的参考剩余，月周期以 31 天估算。", "fine-print kimi-quota-legend"));
+      }
+      quotaSection.append(cards);
+    }
     else if (!isKimi || !nativeBridge || !accounts.length) quotaSection.append(node("p", "尚无已配置账户来源。", "fine-print"));
     if (cliCards?.childElementCount) {
       const details = node("details", undefined, "provider-local-sessions provider-cli-sources");
