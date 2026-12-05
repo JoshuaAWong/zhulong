@@ -555,6 +555,30 @@ public static class AiUsageSelfTests
         await Read(true);
         check(calls == 1 && windows.Count == 3 && windows.Values.All(w => w.GetProperty("source").GetString() == "kimi_subscription_page") &&
             windows["limit5h"].GetProperty("remaining_percent").GetDouble() == 100, "完整订阅页只访问一次，随后自动读取不访问任一上游，真实零用量保留");
+        var originalMonth = windows["monthTotal"];
+        page = new("unavailable");
+        handler.Reply(HttpMethod.Get, quota, new { usages = new {
+            limit_5h = new { used_ratio = .11, reset_time = reset },
+            limit_7d = new { used_ratio = .27, reset_time = reset.AddDays(2) }
+        } }, bearer: "access-next");
+        windows = await Read();
+        var retainedMonth = windows["monthTotal"];
+        check(retainedMonth.GetProperty("retained").GetBoolean() && retainedMonth.GetProperty("status").GetString() == "stale" &&
+            retainedMonth.GetProperty("remaining_percent").GetDouble() == 60 &&
+            retainedMonth.GetProperty("resets_at").GetDateTimeOffset() == originalMonth.GetProperty("resets_at").GetDateTimeOffset() &&
+            retainedMonth.GetProperty("fetched_at").GetDateTimeOffset() == originalMonth.GetProperty("fetched_at").GetDateTimeOffset() &&
+            windows["limit5h"].GetProperty("remaining_percent").GetDouble() == 89 &&
+            windows["limit7d"].GetProperty("remaining_percent").GetDouble() == 73 &&
+            !windows["limit7d"].GetProperty("retained").GetBoolean(),
+            "订阅页失败时保留完整的旧月额度及原更新时间，周和五小时使用本轮接口读数");
+        page = new("ok", null, reset.AddDays(9), new(0, reset), new(35, reset.AddDays(2)));
+        handler.Reply(HttpMethod.Get, quota, new { usages = new { limit_7d = new { used_ratio = .27 } } }, bearer: "access-next");
+        windows = await Read();
+        check(windows["monthTotal"].GetProperty("retained").GetBoolean() &&
+            windows["monthTotal"].GetProperty("fetched_at").GetDateTimeOffset() == originalMonth.GetProperty("fetched_at").GetDateTimeOffset() &&
+            windows["monthTotal"].GetProperty("resets_at").GetDateTimeOffset() == originalMonth.GetProperty("resets_at").GetDateTimeOffset() &&
+            windows["monthTotal"].GetProperty("remaining_percent").GetDouble() == 60,
+            "后续读取只有新重置时间时保留原月额度和重置时间，不能拼接两个周期");
         var monthMinute = DateTimeOffset.FromUnixTimeSeconds(reset.AddDays(8).ToUnixTimeSeconds() / 60 * 60);
         page = new("ok", null, monthMinute, new(0, null), new(99, reset.AddDays(-1)));
         handler.Reply(HttpMethod.Get, quota, new { usages = new {
@@ -565,6 +589,8 @@ public static class AiUsageSelfTests
         } }, bearer: "access-next");
         windows = await Read();
         check(windows.Count == 4 && windows["monthTotal"].GetProperty("used_percent").GetDouble() == 25 &&
+            !windows["monthTotal"].GetProperty("retained").GetBoolean() &&
+            windows["monthTotal"].GetProperty("fetched_at").GetDateTimeOffset() >= originalMonth.GetProperty("fetched_at").GetDateTimeOffset() &&
             windows["monthTotal"].GetProperty("source").GetString() == "kimi_subscription_page_and_api" &&
             windows["limit5h"].GetProperty("used_percent").GetDouble() == 0 && windows["limit5h"].GetProperty("resets_at").GetDateTimeOffset() == reset &&
             windows["limit7d"].GetProperty("used_percent").GetDouble() == 75 && windows["limit7d"].GetProperty("source").ValueKind == JsonValueKind.Null,

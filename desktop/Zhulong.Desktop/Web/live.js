@@ -805,7 +805,7 @@
         item.target.textContent = "已到记录的重置时间 · 待新快照确认";
         if (item.periodState && item.periodState.textContent !== "待新读数") item.periodState.textContent = "待新读数";
         item.timeBar?.setAttribute("aria-valuetext", "已到重置时间");
-        item.summary.textContent = (item.expiredLabel || item.label) + " · 剩余未知";
+        item.summary.textContent = item.expiredSummary;
         setQuotaInkLevel(item.ink, null);
         return;
       }
@@ -920,7 +920,11 @@
     const row = node("div", undefined, "live-quota-window"), clock = node("p", "等待计算", "live-countdown");
     const used = window.used_percent;
     const reset = Date.parse(window.resets_at);
-    const remaining = reset <= Date.now() ? null : window.remaining_percent;
+    const kimi = selectedTool === "kimi";
+    const isKimiMonth = kimi && window.name === "monthTotal";
+    const retained = isKimiMonth && window.retained === true;
+    const resetPassed = reset <= Date.now();
+    const remaining = resetPassed && !retained ? null : window.remaining_percent;
     const knownNames = { limit5h: "5 小时窗口", limit7d: selectedTool === "kimi" ? "周额度（7 天窗口）" : "7 天窗口",
       monthTotal: selectedTool === "kimi" ? "月度总额度" : "本月总额度", monthCode: selectedTool === "kimi" ? "月度代码额度" : "本月代码额度" };
     const duration = knownNames[window.name] || (window.window_minutes === 10080 ? "7 天窗口" : window.window_minutes === 300 ? "5 小时窗口" : window.window_minutes ? number(window.window_minutes, 0) + " 分钟窗口" : window.name || "额度窗口");
@@ -930,9 +934,11 @@
       if (value > 99.99 && value < 100) return ">99.99%";
       return number(value, 2) + "%";
     }
-    const label = duration + (selectedTool === "kimi" && window.status === "stale" ? " · 上次已用 " : " · 已用 ") + quotaPercent(used);
-    const summary = node("strong", label + " · 剩余 " + quotaPercent(remaining));
-    const ink = quotaInk(remaining, key);
+    const label = duration + (kimi && window.status === "stale" || retained ? " · 上次已用 " : " · 已用 ") + quotaPercent(used);
+    const summary = node("strong", label + (retained ? " · 上次剩余 " : " · 剩余 ") + quotaPercent(remaining));
+    const expiredSummary = retained ? duration + " · 上次剩余 " + quotaPercent(remaining) + " · 当前额度待更新"
+      : (kimi ? duration + " · 已到重置时间" : label) + " · 剩余未知";
+    const ink = quotaInk(resetPassed ? null : remaining, key);
     row.append(summary, ink);
     if (Number.isFinite(window.used_units) || Number.isFinite(window.total_units)) {
       const unit = window.unit ? " " + window.unit : "";
@@ -944,20 +950,23 @@
     const monthly = window.name === "monthTotal" || window.name === "monthCode";
     const resetNote = node("p", "重置时间 " + date(window.resets_at));
     let periodState;
-    if (selectedTool === "kimi") {
+    if (kimi) {
       const source = !window.source ? "Kimi 额度接口" : ({
         kimi_subscription_page: "Kimi 官方订阅页", kimi_subscription_page_and_api: "Kimi 官方订阅页＋额度接口"
       })[window.source] || "额度来源未知";
       const resetLabel = Number.isFinite(reset) ? resetNote.textContent : monthly ? "月度刷新时间未返回" : "重置时间未返回";
-      const status = window.status === "stale" ? "上次读数" : !Number.isFinite(used) || !Number.isFinite(reset) ? "部分数据" : "已读取";
+      const status = retained ? "沿用上次读数" : window.status === "stale" ? "上次读数"
+        : !Number.isFinite(used) || !Number.isFinite(reset) ? "部分数据" : "已读取";
       periodState = node("span", status);
       resetNote.replaceChildren(source + " · ", periodState, " · " + resetLabel);
       clock.hidden = !Number.isFinite(reset);
     }
-    row.append(resetNote, clock);
-    const timeBar = selectedTool === "kimi" && Number.isFinite(reset) ? appendKimiTimeBar(row, window, monthly, duration) : null;
-    quotaRows.push({ target: clock, reset: window.resets_at, label, summary, ink, timeBar, periodState,
-      expiredLabel: selectedTool === "kimi" ? duration + " · 已到重置时间" : null });
+    row.append(resetNote);
+    if (isKimiMonth && window.fetched_at) row.append(node("p", (retained ? "上次更新于 " : "更新于 ") + date(window.fetched_at)));
+    row.append(clock);
+    const timeBar = kimi && Number.isFinite(reset) ? appendKimiTimeBar(row, window, monthly, duration) : null;
+    quotaRows.push({ target: clock, reset: window.resets_at, summary, ink, timeBar,
+      periodState: retained ? null : periodState, expiredSummary });
     group.append(row);
   }
   function renderQuota(account, snapshots) {

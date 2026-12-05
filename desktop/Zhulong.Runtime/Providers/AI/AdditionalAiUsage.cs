@@ -147,18 +147,23 @@ internal sealed class AdditionalAiUsage : IAsyncDisposable
             {
                 var now = DateTimeOffset.UtcNow;
                 var snapshot = new AccountSnapshot(result, now, preferences?.GlmKeyRevision ?? kimiRevision, preferences?.GlmDomestic, walletKeyVersion, attemptedAt, subscriptionState, cliCredentialTime);
+                accounts.TryGetValue(id, out var old);
+                var sameKimiBinding = old is not null && result.Identity is not null && result.Identity == old.Reading.Identity &&
+                    subscriptionState != "account_mismatch" &&
+                    (webKimi ? kimiRevision.HasValue && old.Revision == kimiRevision : old.CliCredentialTime == cliCredentialTime);
                 var temporaryFailure = result.State is "unavailable" or "timeout" || webKimi && result.State == "rate_limited";
-                if (temporaryFailure && accounts.TryGetValue(id, out var old))
+                if (temporaryFailure && old is not null)
                 {
                     var reusable = id switch
                     {
                         Glm => old.Revision == snapshot.Revision && old.Domestic == snapshot.Domestic && old.Reading.Windows.Count > 0,
                         DeepSeek => walletKeyVersion is not null && old.WalletKeyVersion == walletKeyVersion && old.Reading.Wallet is not null,
-                        _ => result.Identity is not null && result.Identity == old.Reading.Identity && old.Reading.Windows.Count > 0 &&
-                            (!webKimi || kimiRevision is not null && kimiRevision == old.Revision)
+                        _ => sameKimiBinding && old.Reading.Windows.Count > 0
                     };
                     if (reusable) snapshot = old with { Reading = old.Reading with { State = "stale" }, AttemptedAt = snapshot.AttemptedAt, CliCredentialTime = cliCredentialTime, SubscriptionState = subscriptionState };
                 }
+                if (kimiAccount && result.Identity is not null)
+                    snapshot = UpdateKimiMonth(snapshot, result, sameKimiBinding ? old : null, now);
                 accounts[id] = snapshot;
             }
         }
@@ -172,6 +177,23 @@ internal sealed class AdditionalAiUsage : IAsyncDisposable
             }
             if (entered) accountGate.Release();
         }
+    }
+
+    static AccountSnapshot UpdateKimiMonth(AccountSnapshot snapshot, ProviderAccountReading current, AccountSnapshot? previous,
+        DateTimeOffset now)
+    {
+        var fresh = current.Windows.FirstOrDefault(window => window.Name == "monthTotal" &&
+            window.UsedPercent is >= 0 and <= 100 && window.ResetsAt > now);
+        var saved = previous?.Reading.Windows.FirstOrDefault(window => window.Name == "monthTotal" && window.FetchedAt.HasValue);
+        // 月用量和重置时间属于同一次完整读取，短窗口刷新不改变该时间。
+        var pageFailed = snapshot.SubscriptionState is not (null or "ok") &&
+            saved?.Source is "kimi_subscription_page" or "kimi_subscription_page_and_api";
+        var month = saved is not null && (fresh is null || pageFailed)
+            ? saved with { Retained = true }
+            : fresh is not null ? fresh with { FetchedAt = now } : null;
+        if (month is null) return snapshot;
+        var windows = snapshot.Reading.Windows.Where(window => window.Name != "monthTotal").Append(month).ToArray();
+        return snapshot with { Reading = snapshot.Reading with { Windows = windows } };
     }
 
     async Task<KimiSubscriptionReading> ReadSubscriptionAsync(string id, string identity, CancellationToken token)
@@ -316,13 +338,14 @@ internal sealed class AdditionalAiUsage : IAsyncDisposable
         var windows = overrideState is null ? reading?.Windows.Select(window =>
         {
             var seconds = window.ResetsAt is { } reset ? Math.Max(0, Math.Ceiling((reset - now).TotalSeconds)) : (double?)null;
-            var status = seconds == 0 ? "awaiting_refresh" : state == "ok" ? "fresh" : state;
+            var status = seconds == 0 ? "awaiting_refresh" : window.Retained ? "stale" : state == "ok" ? "fresh" : state;
             return new
             {
                 name = window.Name, used_percent = window.UsedPercent,
-                remaining_percent = status == "fresh" && window.UsedPercent is { } used ? Math.Clamp(100 - used, 0, 100) : (double?)null,
+                remaining_percent = (status == "fresh" || window.Retained) && window.UsedPercent is { } used ? Math.Clamp(100 - used, 0, 100) : (double?)null,
                 resets_at = window.ResetsAt, remaining_seconds = seconds, window_minutes = window.WindowMinutes,
-                total_units = window.TotalUnits, used_units = window.UsedUnits, unit = window.Unit, source = window.Source, status
+                total_units = window.TotalUnits, used_units = window.UsedUnits, unit = window.Unit, source = window.Source, status,
+                fetched_at = window.FetchedAt, retained = window.Retained
             };
         }).ToArray() : null;
         return new { id, label, state, source, cli_configured = cliConfigured, duplicate_of = duplicateOf, plan_type = overrideState is null ? reading?.PlanType : null,

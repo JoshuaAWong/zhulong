@@ -1,7 +1,8 @@
 namespace Zhulong.Runtime.Providers.AI;
 
 internal sealed record ProviderQuotaWindow(string Name, double? UsedPercent, DateTimeOffset? ResetsAt,
-    long? WindowMinutes = null, long? TotalUnits = null, long? UsedUnits = null, string? Unit = null, string? Source = null);
+    long? WindowMinutes = null, long? TotalUnits = null, long? UsedUnits = null, string? Unit = null, string? Source = null,
+    DateTimeOffset? FetchedAt = null, bool Retained = false);
 
 internal sealed record ProviderBalance(string Currency, decimal? Total, decimal? Granted, decimal? ToppedUp);
 internal sealed record ProviderWallet(bool? IsAvailable, IReadOnlyList<ProviderBalance> Balances);
