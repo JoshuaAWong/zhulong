@@ -1,5 +1,4 @@
 using System.ComponentModel;
-using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -16,20 +15,6 @@ public static class AiAccountProfiles
     public static string DefaultKimiHome => Path.GetFullPath(Environment.GetEnvironmentVariable("KIMI_CODE_HOME") ??
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".kimi-code"));
     public static string SecondaryKimiHome(string dataDirectory) => Path.Combine(dataDirectory, "kimi-secondary");
-
-    public static void StartSecondaryKimi(string dataDirectory, bool login)
-    {
-        var executable = KimiAccountClient.FindExecutable() ?? throw new InvalidOperationException("未找到 Kimi Code CLI。");
-        var home = SecondaryKimiHome(dataDirectory);
-        if (string.Equals(Path.GetFullPath(home), DefaultKimiHome, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("当前 Kimi 配置已指向第二账号目录，请从默认环境打开烛龙。");
-        Directory.CreateDirectory(home);
-        var start = new ProcessStartInfo(executable) { UseShellExecute = false, WindowStyle = ProcessWindowStyle.Normal,
-            WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) };
-        start.Environment["KIMI_CODE_HOME"] = home;
-        if (login) start.ArgumentList.Add("login");
-        using var process = Process.Start(start) ?? throw new InvalidOperationException("未能打开 Kimi Code CLI。");
-    }
 
     public static AiAccountPreferences Load(string dataDirectory)
     {

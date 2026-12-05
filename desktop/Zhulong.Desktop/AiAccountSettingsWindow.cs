@@ -14,7 +14,7 @@ internal sealed class AiAccountSettingsWindow : Window
     readonly KimiSubscriptionPages subscriptions;
     readonly Func<string, string?>? existingCliLabel;
     readonly StackPanel kimiAddForm = new() { Margin = new Thickness(0, 12, 0, 0) };
-    readonly Button addKimi = Button("在烛龙内登录");
+    readonly Button addKimi = Button("登录第二账号");
 
     public event Action<string?>? AccountsChanged;
     public event Action<string>? KimiAccountRemoved;
@@ -66,6 +66,7 @@ internal sealed class AiAccountSettingsWindow : Window
     StackPanel CreateKimiSettings(string directory)
     {
         var panel = new StackPanel();
+        panel.Children.Add(CreateKimiWebSettings(directory));
         panel.Children.Add(Heading("本机 CLI 账号备注"));
         var kimiStatus = Note("");
         var preferences = new AiAccountPreferences();
@@ -73,23 +74,6 @@ internal sealed class AiAccountSettingsWindow : Window
         AddCliAlias("kimi-primary", "默认目录", preferences.KimiPrimary);
         AddCliAlias("kimi-secondary", "第二目录", preferences.KimiSecondary);
         panel.Children.Add(kimiStatus);
-        var cliPanel = new StackPanel { Margin = new Thickness(12, 6, 0, 6) };
-        panel.Children.Add(new Expander { Header = "本机 CLI 来源", Content = cliPanel, Margin = new Thickness(0, 8, 0, 12) });
-        cliPanel.Children.Add(Note("默认目录沿用当前登录。曾在该目录切换账号的会话，显示为本机未归属用量。"));
-        var login = Button("登录第二账号");
-        var open = Button("打开第二账号的 Kimi CLI");
-        var kimiActions = new WrapPanel();
-        kimiActions.Children.Add(login); kimiActions.Children.Add(open);
-        cliPanel.Children.Add(kimiActions);
-        cliPanel.Children.Add(Note("第二账号使用独立目录。若已登录到错误账号，先点「打开第二账号的 Kimi CLI」，在该窗口输入 /logout，再点「登录第二账号」。"));
-        cliPanel.Children.Add(Note("把终端给出的设备授权链接复制到浏览器无痕窗口，登录目标账号并完成授权。终端提示成功后，回到第二账号卡片点「更新额度」。"));
-        login.Click += (_, _) => Try(() =>
-        {
-            AiAccountProfiles.StartSecondaryKimi(directory, true);
-            kimiStatus.Text = "请查看终端。如果直接提示已登录且没有授权链接，请先在第二账号的 Kimi CLI 输入 /logout。";
-        }, kimiStatus);
-        open.Click += (_, _) => Try(() => AiAccountProfiles.StartSecondaryKimi(directory, false), kimiStatus);
-        panel.Children.Add(CreateKimiWebSettings(directory));
         return panel;
 
         void AddCliAlias(string id, string source, string saved)
@@ -214,9 +198,7 @@ internal sealed class AiAccountSettingsWindow : Window
     FrameworkElement CreateKimiWebSettings(string directory)
     {
         var panel = new StackPanel();
-        panel.Children.Add(Heading("网页授权账号"));
         var accounts = new StackPanel();
-        panel.Children.Add(accounts);
 
         var form = kimiAddForm;
         panel.Children.Add(form);
@@ -252,6 +234,8 @@ internal sealed class AiAccountSettingsWindow : Window
         panel.Children.Add(cancel);
         var status = Note("");
         panel.Children.Add(status);
+        panel.Children.Add(Heading("已绑定的网页账号"));
+        panel.Children.Add(accounts);
 
         CancellationTokenSource? pending = null;
         var closed = false;
@@ -282,7 +266,7 @@ internal sealed class AiAccountSettingsWindow : Window
                 var account = await subscriptions.AuthorizeAsync(this, flow.AccountId, flow,
                     ct => KimiWebAccounts.BindAsync(directory, flow, accountLabel, null, ct, existingCliLabel), token);
                 if (!closed) label.Clear();
-                return (account.Id, "已绑定「" + account.Label + "」，可回到账本查看额度。");
+                return (account.Id, (account.LinkedExistingCli ? "已关联本机账号「" : "已绑定「") + account.Label + "」，可回到账本查看额度。");
             });
         }
 

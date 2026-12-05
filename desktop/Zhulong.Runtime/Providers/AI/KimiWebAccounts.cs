@@ -3,7 +3,10 @@ using System.Text.Json;
 
 namespace Zhulong.Runtime.Providers.AI;
 
-public sealed record KimiWebAccount(string Id, string Label, bool Domestic);
+public sealed record KimiWebAccount(string Id, string Label, bool Domestic)
+{
+    public bool LinkedExistingCli { get; init; }
+}
 
 public static class KimiWebAccounts
 {
@@ -40,18 +43,18 @@ public static class KimiWebAccounts
             var duplicate = entries.Find(entry => entry.Id != replaceId && entry.Identity == identity.Identity);
             if (duplicate is not null)
                 throw new KimiWebAuthException("duplicate_account", duplicate.Label);
-            if (replaceId is null && existingCliLabel?.Invoke(identity.Identity) is { } cliLabel)
-                throw new KimiWebAuthException("duplicate_account", cliLabel);
             if (index >= 0 && entries[index].Identity != identity.Identity)
                 throw new KimiWebAuthException("account_mismatch");
 
             var id = replaceId ?? flow.AccountId;
             if (replaceId is null && entries.Any(entry => entry.Id == id)) throw new KimiWebAuthException("authorization_expired");
+            var cliLabel = replaceId is null ? existingCliLabel?.Invoke(identity.Identity) : null;
             var name = label?.Trim();
-            if (string.IsNullOrEmpty(name))
+            if (string.IsNullOrEmpty(name)) name = index >= 0 ? entries[index].Label : cliLabel;
+            if (string.IsNullOrWhiteSpace(name))
             {
-                name = index >= 0 ? entries[index].Label : $"Kimi 账号 {entries.Count + 1}";
-                for (var number = entries.Count + 2; index < 0 && entries.Any(entry => entry.Label == name); number++)
+                name = $"Kimi 账号 {entries.Count + 1}";
+                for (var number = entries.Count + 2; entries.Any(entry => entry.Label == name); number++)
                     name = $"Kimi 账号 {number}";
             }
             var updated = new Entry(id, name, flow.Domestic, identity.Identity, identity.PlanType, Guid.NewGuid());
@@ -60,7 +63,7 @@ public static class KimiWebAccounts
             token.ThrowIfCancellationRequested();
             SaveBinding(directory, id, entries, credentials.RefreshToken);
             ActiveTokens[(directory, id)] = credentials;
-            return updated.View;
+            return updated.View with { LinkedExistingCli = cliLabel is not null };
         }
         finally { Mutation.Release(); }
     }

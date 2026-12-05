@@ -371,7 +371,7 @@ public static class AiUsageSelfTests
             string? CliLabel(string identity) => identity == existingCliIdentity ? "本机工作号" : null;
             var first = await Bind(true, "初始备注", "first", "fixture-kimi-user-first", existingCli: CliLabel);
             var second = await Bind(false, "国际额度", "second", "fixture-kimi-user-second", existingCli: CliLabel);
-            check(first.Id != second.Id && KimiWebAccounts.Load(data).SequenceEqual([first, second]),
+            check(first.Id != second.Id && !first.LinkedExistingCli && !second.LinkedExistingCli && KimiWebAccounts.Load(data).SequenceEqual([first, second]),
                 "两个 Kimi 网页授权须带独立本地账号和备注");
             var original = KimiWebAccounts.LoadEntries(data)[0];
             await KimiWebAccounts.RenameAsync(data, first.Id, "  国际额度  ", token);
@@ -384,18 +384,29 @@ public static class AiUsageSelfTests
             catch (KimiWebAuthException error) when (error.State == "duplicate_account") { blocked = error.Message.Contains(first.Label); }
             check(blocked && KimiWebAccounts.Load(data).SequenceEqual([first, second]),
                 "同一 Kimi 用户即使换发凭据也不得重复绑定");
+            var claimed = await Bind(true, "  ", "claim", "fixture-cli", existingCli: CliLabel);
+            check(claimed.LinkedExistingCli && claimed.Label == "本机工作号" && AiAccountProfiles.ReadKey(data, claimed.Id, out _) == "refresh-claim",
+                "已有本机账号首次添加网页来源应直接关联，并沿用本机备注");
+            const string domesticQuota = "https://api.kimi.com/coding/v1/usages";
+            handler.Reply(HttpMethod.Get, domesticQuota, new { usages = new { limit_5h = new { used_ratio = .25 } } }, bearer: "access-claim");
+            var claimedReading = await KimiWebAccounts.ReadAsync(client, data, claimed.Id, token);
+            check(claimedReading.Reading.Identity == existingCliIdentity && claimedReading.Reading.Windows.Single().UsedPercent == 25,
+                "网页来源必须能用新授权独立读取同一账号额度");
             blocked = false;
             try { await Bind(true, "新的备注", "duplicate-cli", "fixture-cli", existingCli: CliLabel); }
             catch (KimiWebAuthException error) when (error.State == "duplicate_account") { blocked = error.Message.Contains("本机工作号"); }
             check(blocked && reservedId is not null && AiAccountProfiles.ReadKey(data, reservedId, out _) is null &&
-                KimiWebAccounts.Load(data).SequenceEqual([first, second]), "官方身份与 CLI 相同须提示已有备注，预留 ID 不保存凭据或记录");
+                KimiWebAccounts.Load(data).Count == 3, "网页来源已关联后再次绑定不得增加记录或凭据");
+            await KimiWebAccounts.RemoveAsync(data, claimed.Id, token);
+            var named = await Bind(true, "  家用账号  ", "named", "fixture-cli", existingCli: CliLabel);
+            check(named.LinkedExistingCli && named.Label == "家用账号", "关联本机账号时手填备注优先于原备注");
+            await KimiWebAccounts.RemoveAsync(data, named.Id, token);
             var mismatch = false;
             try { await Bind(true, "错误切换", "mismatch", "fixture-kimi-other-user", first.Id); }
             catch (KimiWebAuthException error) when (error.State == "account_mismatch") { mismatch = true; }
             check(mismatch && AiAccountProfiles.ReadKey(data, first.Id, out _) == "refresh-first",
                 "重新授权到其他账号时须保留原凭据");
 
-            const string domesticQuota = "https://api.kimi.com/coding/v1/usages";
             handler.Reply(HttpMethod.Get, domesticQuota, new { }, bearer: "access-first", status: HttpStatusCode.Unauthorized);
             handler.Reply(HttpMethod.Post, "https://auth.kimi.com/api/oauth/token", new
             {
