@@ -417,22 +417,27 @@ internal static class Program
         if (measured.Length > 0 || results.Any(item => item.Status == "trimmed"))
         {
             var incomplete = degraded || results.Any(item => item.Status == "trimmed" && !item.PrivateWorkingSetReductionBytes.HasValue);
-            var label = incomplete && measured.Length > 0 ? "部分工作集" : "工作集";
-            var workingSet = measured.Length == 0 ? "不可测" : "↓" + FormatTrimBytes(measured.Sum(item => item.PrivateWorkingSetReductionBytes!.Value), compact);
+            var partial = incomplete && measured.Length > 0;
+            var workingSet = measured.Length == 0 ? (compact ? "N/A" : "不可测") :
+                "↓" + FormatTrimBytes(measured.Sum(item => item.PrivateWorkingSetReductionBytes!.Value), compact);
             var available = report.AvailableDeltaBytes is { } delta
-                ? (delta > 0 ? "+" : delta < 0 ? "−" : "") + FormatTrimBytes(Math.Abs(delta), compact) : "未知";
-            return compact ? $"{label}\n{workingSet}\n可用{available}" :
-                $"{label} {workingSet}\n整机可用内存变化 {available}";
+                ? (delta > 0 ? "+" : delta < 0 ? "−" : "") + FormatTrimBytes(Math.Abs(delta), compact)
+                : (compact ? " N/A" : "未知");
+            return compact ? $"{(partial ? "Partial WS" : "WS")}\n{workingSet}\nRAM{available}" :
+                $"{(partial ? "部分工作集" : "工作集")} {workingSet}\n整机可用内存变化 {available}";
         }
-        if (degraded) return "整理未完整完成";
-        if (results.Any(item => item.Status == "degraded:frequency_cap")) return "刚整理过\n请稍后再试";
-        if (!report.HasRecentSamples) return "等待两轮\n活动采样";
+        if (degraded) return compact ? "Partial\nSee events" : "整理未完整完成";
+        if (results.Any(item => item.Status == "degraded:frequency_cap"))
+            return compact ? "Cooldown\nTry later" : "刚整理过\n请稍后再试";
+        if (!report.HasRecentSamples) return compact ? "Waiting\nSamples" : "等待两轮\n活动采样";
         if (results.Count == 0) return report.IdleProcessCount == 0
-            ? "无整理项\n暂无低活动大户" : "无整理项\n后台复核未通过";
-        if (results.All(item => item.Status == "skipped:process_gone")) return "无整理项\n候选进程已退出";
+            ? (compact ? "No trim\nNo idle" : "无整理项\n暂无低活动大户")
+            : (compact ? "No trim\nCheck failed" : "无整理项\n后台复核未通过");
+        if (results.All(item => item.Status == "skipped:process_gone"))
+            return compact ? "No trim\nExited" : "无整理项\n候选进程已退出";
         if (results.All(item => item.Status is "skipped:process_gone" or "skipped:ws_below_threshold"))
-            return "无整理项\n未达内存门槛";
-        return "无整理项\n详情见事件记录";
+            return compact ? "No trim\nBelow limit" : "无整理项\n未达内存门槛";
+        return compact ? "No trim\nSee events" : "无整理项\n详情见事件记录";
     }
 
     static string FormatTrimBytes(long bytes, bool compact)

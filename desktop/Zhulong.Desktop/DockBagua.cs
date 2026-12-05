@@ -7,7 +7,7 @@ namespace Zhulong.Desktop;
 internal sealed class DockBagua : FrameworkElement
 {
     const double EdgeMargin = 13;
-    const double RingRadius = 23.2, RingPeriod = 1.4, ContactReach = 4;
+    const double RingRadius = 15.2, RingPeriod = 1.4, ContactReach = 3;
     internal const double RingOpacity = .3;
     static readonly Geometry[] Glyphs = [.. new[] { 7, 3, 5, 1, 6, 2, 4, 0 }.Select(MakeGlyph)];
     static readonly Pen WhiteRing = RingPen(Colors.White, 1.6), BlackRing = RingPen(Colors.Black, 1.6),

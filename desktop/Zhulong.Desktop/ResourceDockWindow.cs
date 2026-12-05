@@ -15,19 +15,21 @@ namespace Zhulong.Desktop;
 
 internal sealed class ResourceDockWindow : Window
 {
-    const double RailWidth = 12, RailHeight = 76, RailTrackHeight = 47, PanelWidth = 62, PanelHeight = 224, MeterTop = 7;
+    const double RailWidth = 12, RailHeight = 76, RailTrackHeight = 47, PanelWidth = 44, PanelHeight = 210, MeterTop = 6;
+    const double DiskSize = 32, CircleCenter = DiskSize / 2, CircleRadius = 15, MeterHeight = 38;
     const double TransitionSeconds = .22, SpinSeconds = 1, RippleSeconds = 1, OuterRippleSeconds = 1,
         ResultSeconds = 1, BlendSeconds = .32, PanelRestoreSeconds = .5, OuterSpinStart = SpinSeconds + RippleSeconds,
         AccelerationSeconds = OuterSpinStart + OuterRippleSeconds,
-        CircleRadius = 22, CircleCenter = 24, RippleMaxScale = 6,
+        RippleMaxScale = 6,
         RippleMargin = CircleRadius * RippleMaxScale - PanelWidth / 2 + 4;
     const string AccelerationHint = "点击太极扫描并整理闲置后台进程";
     const int ExtendedStyle = -20, ToolWindowStyle = 0x80, AppWindowStyle = 0x40000;
     static readonly Color Jade = Color.FromRgb(87, 214, 162), Amber = Color.FromRgb(255, 186, 94),
         Red = Color.FromRgb(255, 107, 118), Gray = Color.FromRgb(157, 157, 154);
-    static readonly Brush PanelBrush = FrozenBrush(49, 49, 49), BorderBrushDark = FrozenBrush(77, 77, 76),
-        TrackBrush = FrozenBrush(101, 101, 100), TextBrush = FrozenBrush(241, 241, 237),
-        MutedBrush = FrozenBrush(192, 192, 187), Paper = FrozenBrush(240, 237, 228),
+    static readonly Brush PanelBrush = FrozenBrush(31, 38, 37), BorderBrushDark = FrozenBrush(61, 75, 70),
+        CpuCardBrush = FrozenBrush(39, 53, 49), TrackBrush = FrozenBrush(101, 101, 100),
+        TextBrush = FrozenBrush(241, 241, 237),
+        MutedBrush = FrozenBrush(179, 192, 184), Paper = FrozenBrush(240, 237, 228),
         Ink = FrozenBrush(21, 32, 30), ProgressBrush = FrozenBrush(Red);
     static readonly Brush JadeMask = CreateJadeMask();
 
@@ -118,11 +120,11 @@ internal sealed class ResourceDockWindow : Window
             Width = PanelWidth, Height = PanelHeight, Orientation = Orientation.Vertical, HorizontalAlignment = HorizontalAlignment.Right,
             VerticalAlignment = VerticalAlignment.Center, Opacity = 0, Visibility = Visibility.Collapsed
         };
-        diskSurface = new Grid { Width = 48, Height = 48, RenderTransform = diskBlendScale, RenderTransformOrigin = new(.5, .5) };
+        diskSurface = new Grid { Width = DiskSize, Height = DiskSize, VerticalAlignment = VerticalAlignment.Top, RenderTransform = diskBlendScale, RenderTransformOrigin = new(.5, .5) };
         diskRim = new Ellipse { Margin = new Thickness(0), Stroke = dragon.Fill, StrokeThickness = 1 };
         diskSurface.Children.Add(diskRim);
 
-        disk = new Image { Width = 48, Height = 48, RenderTransformOrigin = new Point(.5, .5), RenderTransform = diskRotation };
+        disk = new Image { Width = DiskSize, Height = DiskSize, RenderTransformOrigin = new Point(.5, .5), RenderTransform = diskRotation };
         diskSurface.Children.Add(disk);
 
         var rippleTransform = new TransformGroup();
@@ -130,7 +132,7 @@ internal sealed class ResourceDockWindow : Window
         rippleTransform.Children.Add(rippleScale);
         ripple = new Image
         {
-            Width = 48, Height = 48, Opacity = 0, RenderTransformOrigin = new Point(.5, .5),
+            Width = DiskSize, Height = DiskSize, Opacity = 0, RenderTransformOrigin = new Point(.5, .5),
             RenderTransform = rippleTransform, IsHitTestVisible = false
         };
         scene.Children.Add(ripple);
@@ -138,8 +140,8 @@ internal sealed class ResourceDockWindow : Window
         System.Windows.Controls.Panel.SetZIndex(ripple, 1);
         scene.Children.Add(bagua);
         System.Windows.Controls.Panel.SetZIndex(bagua, 1);
-        var meterLayer = new Grid { Height = MeterTop + 48 + 4 };
-        var meter = new Grid { Width = PanelWidth - 4, Height = 48 };
+        var meterLayer = new Grid { Height = MeterTop + MeterHeight };
+        var meter = new Grid { Width = PanelWidth - 2, Height = MeterHeight };
         meter.Children.Add(diskSurface);
         feedbackLayer = new Grid
         {
@@ -147,14 +149,14 @@ internal sealed class ResourceDockWindow : Window
             RenderTransformOrigin = new Point(.5, .5), VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false,
             Effect = new DropShadowEffect { Color = Colors.Black, ShadowDepth = 0, BlurRadius = 3, Opacity = 1 }
         };
-        waitingStatus = FeedbackText("整理中…");
+        waitingStatus = FeedbackText("Working…");
         accelerationStatus = FeedbackText("");
         feedbackLayer.Children.Add(waitingStatus);
         feedbackLayer.Children.Add(accelerationStatus);
         meter.Children.Add(feedbackLayer);
         meterButton = new Button
         {
-            Width = meter.Width, Height = 48, VerticalAlignment = VerticalAlignment.Top,
+            Width = meter.Width, Height = MeterHeight, VerticalAlignment = VerticalAlignment.Top,
             Margin = new Thickness(0, MeterTop, 0, 0), Padding = new Thickness(0),
             Background = Brushes.Transparent, BorderThickness = new Thickness(0), Content = meter,
             ToolTip = AccelerationHint
@@ -169,19 +171,27 @@ internal sealed class ResourceDockWindow : Window
         meterLayer.Children.Add(meterButton);
         details.Children.Add(meterLayer);
 
-        memory = Text("—", 19, TextBrush, true);
-        memory.HorizontalAlignment = HorizontalAlignment.Center;
-        readings.Children.Add(memory);
-        var memoryLabel = Text("物理内存", 10, MutedBrush);
-        memoryLabel.HorizontalAlignment = HorizontalAlignment.Center;
-        readings.Children.Add(memoryLabel);
-        readings.Children.Add(new Border { Height = 1, Background = BorderBrushDark, Margin = new Thickness(7, 9, 7, 6) });
-        cpu = AddMetric("CPU");
-        cpuTemperature = AddMetric("温度");
-        cpuTemperature.ToolTip = "处理器温度";
-        commit = AddMetric("提交");
+        memory = Text("—", 17, TextBrush, true);
+        memory.ToolTip = "物理内存占用";
+        readings.Children.Add(new Viewbox
+        {
+            Child = memory, Width = PanelWidth - 6, Height = 22, StretchDirection = StretchDirection.DownOnly
+        });
+        readings.Children.Add(new Border { Height = 1, Background = BorderBrushDark, Margin = new Thickness(8, 4, 8, 3) });
         (download, downloadUnit) = AddNetworkMetric("↓");
         (upload, uploadUnit) = AddNetworkMetric("↑");
+
+        var processor = new StackPanel { Margin = new Thickness(1, 3, 1, 3) };
+        cpu = AddMetric(processor, "CPU");
+        cpuTemperature = Text("—", 11, TextBrush, true);
+        cpuTemperature.ToolTip = "处理器温度";
+        processor.Children.Add(new Viewbox { Child = cpuTemperature, StretchDirection = StretchDirection.DownOnly });
+        readings.Children.Add(new Border
+        {
+            Child = processor, Background = CpuCardBrush, CornerRadius = new CornerRadius(8), Margin = new Thickness(3, 3, 3, 3)
+        });
+        commit = AddMetric(readings, "Commit");
+        commit.ToolTip = "提交内存占用";
         details.Children.Add(readings);
         contents.Children.Add(details);
         Content = scene;
@@ -286,11 +296,10 @@ internal sealed class ResourceDockWindow : Window
 
     static TextBlock FeedbackText(string value)
     {
-        var label = Text(value, 10, TextBrush, true);
+        var label = Text(value, 8, TextBrush, true);
         label.TextAlignment = TextAlignment.Center;
         label.TextWrapping = TextWrapping.Wrap;
         label.TextTrimming = TextTrimming.CharacterEllipsis;
-        label.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
         label.LineHeight = 12;
         label.MaxHeight = 40;
         label.Opacity = 0;
@@ -635,7 +644,7 @@ internal sealed class ResourceDockWindow : Window
         panelTop = margin;
         Canvas.SetLeft(details, panelLeft);
         Canvas.SetTop(details, panelTop);
-        Canvas.SetLeft(ripple, panelLeft + (PanelWidth - 48) / 2);
+        Canvas.SetLeft(ripple, panelLeft + (PanelWidth - DiskSize) / 2);
         Canvas.SetTop(ripple, panelTop + MeterTop);
         bagua.Place(new Point(panelLeft + PanelWidth / 2, panelTop + MeterTop + CircleCenter), new Size(Width, Height));
         UpdateVisual(move.Progress);
@@ -666,7 +675,7 @@ internal sealed class ResourceDockWindow : Window
         var drawing = new DrawingGroup();
         using (DrawingContext context = drawing.Open())
         {
-            context.DrawRectangle(Brushes.Transparent, null, new Rect(0, 0, 48, 48));
+            context.DrawRectangle(Brushes.Transparent, null, new Rect(0, 0, DiskSize, DiskSize));
             context.DrawEllipse(Paper, null, new Point(CircleCenter, CircleCenter), CircleRadius, CircleRadius);
             context.DrawGeometry(Ink, null, YinGeometry(percent));
             context.DrawEllipse(Ink, null, new Point(CircleCenter, CircleCenter - CircleRadius + upper), eye, eye);
@@ -709,43 +718,39 @@ internal sealed class ResourceDockWindow : Window
 
     (TextBlock Amount, TextBlock Unit) AddNetworkMetric(string direction)
     {
-        var row = new Grid { Width = 48, HorizontalAlignment = HorizontalAlignment.Center };
-        row.RowDefinitions.Add(new() { Height = new GridLength(12) });
-        row.RowDefinitions.Add(new() { Height = new GridLength(10) });
-        var arrow = Text(direction, 10, MutedBrush);
-        arrow.HorizontalAlignment = HorizontalAlignment.Left;
-        var amount = Text("—", 10, TextBrush, true);
-        amount.HorizontalAlignment = HorizontalAlignment.Center;
+        var amount = Text("—", 11, TextBrush, true);
+        var arrow = Text(direction, 9, MutedBrush);
+        arrow.Margin = new Thickness(0, 0, 2, 0);
         var unit = Text("", 9, MutedBrush);
-        unit.HorizontalAlignment = HorizontalAlignment.Center;
-        Grid.SetRow(unit, 1);
-        row.Children.Add(arrow);
-        row.Children.Add(amount);
-        row.Children.Add(unit);
+        var directionAndUnit = new StackPanel
+        {
+            Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center
+        };
+        directionAndUnit.Children.Add(arrow);
+        directionAndUnit.Children.Add(unit);
+        var row = new StackPanel { Margin = new Thickness(2, 0, 2, 1) };
+        row.Children.Add(new Viewbox { Child = amount, StretchDirection = StretchDirection.DownOnly });
+        row.Children.Add(directionAndUnit);
         readings.Children.Add(row);
         return (amount, unit);
     }
 
-    TextBlock AddMetric(string label)
+    static TextBlock AddMetric(StackPanel group, string label)
     {
-        var row = new DockPanel { Margin = new Thickness(5, 2, 5, 2), Height = 16 };
-        var left = Text(label, 10, MutedBrush);
-        DockPanel.SetDock(left, Dock.Left);
-        row.Children.Add(left);
-        var right = Text("—", 10, TextBrush, true);
-        right.TextAlignment = TextAlignment.Right;
-        row.Children.Add(new Viewbox
-        {
-            Child = right, StretchDirection = StretchDirection.DownOnly, HorizontalAlignment = HorizontalAlignment.Right
-        });
-        readings.Children.Add(row);
-        return right;
+        var row = new StackPanel { Margin = new Thickness(2, 0, 2, 1) };
+        var caption = Text(label, 9, MutedBrush);
+        caption.TextAlignment = TextAlignment.Center;
+        var value = Text("—", 11, TextBrush, true);
+        row.Children.Add(caption);
+        row.Children.Add(new Viewbox { Child = value, StretchDirection = StretchDirection.DownOnly });
+        group.Children.Add(row);
+        return value;
     }
 
     static TextBlock Text(string value, double size, Brush color, bool strong = false) => new()
     {
         Text = value, FontSize = size, Foreground = color, FontWeight = strong ? FontWeights.SemiBold : FontWeights.Normal,
-        VerticalAlignment = VerticalAlignment.Center
+        VerticalAlignment = VerticalAlignment.Center, LineHeight = size + 2, LineStackingStrategy = LineStackingStrategy.BlockLineHeight
     };
 
     IntPtr NoMouseActivation(IntPtr handle, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
@@ -829,8 +834,8 @@ internal sealed class ResourceDockWindow : Window
             LoadColor(84) == Amber && LoadColor(85) == Red, "龙纹颜色须覆盖未知及两道占用边界");
         check(RotationPeriod(0) == 60 && RotationPeriod(100) == 6 && RotationPeriod(75) < RotationPeriod(50), "太极转速须随占用变化");
         check(DockBagua.WhiteRingWeight(0) == 1 && DockBagua.WhiteRingWeight(.7) < .001 &&
-            DockBagua.WhiteRingWeight(1.4) > .999 && DockBagua.ContactOpacity(23.2) == 3 * DockBagua.RingOpacity &&
-            DockBagua.ContactOpacity(18) == 0 && DockBagua.ContactOpacity(28) == 0,
+            DockBagua.WhiteRingWeight(1.4) > .999 && DockBagua.ContactOpacity(15.2) == 3 * DockBagua.RingOpacity &&
+            DockBagua.ContactOpacity(11) == 0 && DockBagua.ContactOpacity(19) == 0,
             "悬停光环应交替明暗，字符触及光环的位置峰值为常规光环的三倍");
         check(BoostedRotationTime(-1, 4, 3) == 66 && Math.Abs(BoostedRotationTime(0, .25, 3) - 65d / 24) < .001 &&
             Math.Abs(BoostedRotationTime(1.8, 2.2, 3) - 28d / 3) < .001 &&
@@ -858,8 +863,8 @@ internal sealed class ResourceDockWindow : Window
                 MeterTop + CircleCenter == PanelWidth / 2, "展开面板的两端圆弧应对称，太极与顶端圆弧同心");
             dock.ApplyNetwork(new(DateTimeOffset.UtcNow, 2 * 1048576, 1024));
             dock.ApplySample(null);
-            check(dock.download.Text == "2" && dock.downloadUnit.Text == "MB/s" && Grid.GetRow(dock.downloadUnit) == 1 &&
-                dock.upload.Text == "1" && dock.uploadUnit.Text == "KB/s" && Grid.GetRow(dock.uploadUnit) == 1,
+            check(dock.download.Text == "2" && dock.downloadUnit.Text == "MB/s" &&
+                dock.upload.Text == "1" && dock.uploadUnit.Text == "KB/s",
                 "挂件上传和下载应分行显示读数和单位，常规快照不得覆盖快采样");
             var thermal = new SystemSnapshot(DateTimeOffset.UtcNow, null, null, null, null, null, null, null, [],
                 Metrics: new() { ["cpu_temp_c"] = new("cpu_temp_c", 58, "°C", "CPU 测温") });
@@ -921,9 +926,9 @@ internal sealed class ResourceDockWindow : Window
                     meterOrigin == new Point(dock.Left + dock.panelLeft, dock.Top + dock.panelTop),
                     "扩散到六倍后淡出，原生窗口须保持稳定直到恢复结束");
             }
-            check(dock.waitingStatus.Text == "整理中…" && dock.feedbackLayer.Opacity == 1 && dock.diskSurface.Opacity == 0 &&
+            check(dock.waitingStatus.Text == "Working…" && dock.feedbackLayer.Opacity == 1 && dock.diskSurface.Opacity == 0 &&
                 !dock.resultTimer.IsEnabled, "没有结果时显示等待文字并延后计时");
-            const string figure = "工作集\n↓999.9M\n可用−1.06G";
+            const string figure = "WS\n↓999.9M\nRAM−1.06G";
             dock.CompleteAcceleration(figure);
             if (SystemParameters.ClientAreaAnimation)
             {
@@ -931,7 +936,7 @@ internal sealed class ResourceDockWindow : Window
                     "晚到结果应等文字交叠完再计时");
                 PumpFrames(420);
             }
-            dock.accelerationStatus.Measure(new Size(PanelWidth - 4, 40));
+            dock.accelerationStatus.Measure(new Size(PanelWidth - 2, double.PositiveInfinity));
             check(dock.accelerationStatus.DesiredSize.Height is >= 33 and < 40, "两项整理读数应完整放入三行反馈区");
             check(dock.accelerationStatus.Text == figure && dock.accelerationStatus.Opacity == 1 &&
                 dock.waitingStatus.Opacity == 0 && !dock.rendering && dock.resultTimer.IsEnabled && dock.meterButton.ToolTip is null &&

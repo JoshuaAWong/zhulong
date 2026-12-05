@@ -49,23 +49,23 @@ internal static class DesktopSelfTests
                 "系统托盘应加载与程序图标一致的 C 朱印");
             var trim = new ActionResult("trimmed", "mem_trim", "fixture.exe");
             Check(Program.FormatMemoryAcceleration(new([trim with { PrivateWorkingSetReductionBytes = 999_999_999 }], -20_000_000, 1), true)
-                == $"工作集\n↓{999.9:0.#}M\n可用−20M" &&
+                == $"WS\n↓{999.9:0.#}M\nRAM−20M" &&
                 Program.FormatMemoryAcceleration(new([trim with { PrivateWorkingSetReductionBytes = 1_000_000_000 }], 75_000_000, 1), false)
                 == "工作集 ↓1 G\n整机可用内存变化 +75 M" &&
                 Program.FormatMemoryAcceleration(new([trim with { PrivateWorkingSetReductionBytes = 0 }], 0, 1), true)
-                == "工作集\n↓0M\n可用0M",
+                == "WS\n↓0M\nRAM0M",
                 "整理结果分别展示工作集减少量和有符号的整机可用内存变化");
-            Check(Program.FormatMemoryAcceleration(new([], null, 0), true) == "无整理项\n暂无低活动大户" &&
-                Program.FormatMemoryAcceleration(new([], null, 0, IdleProcessCount: 2), true) == "无整理项\n后台复核未通过" &&
-                Program.FormatMemoryAcceleration(new([], null, 0, HasRecentSamples: false), true) == "等待两轮\n活动采样" &&
-                Program.FormatMemoryAcceleration(new([trim], null, 1), true) == "工作集\n不可测\n可用未知",
+            Check(Program.FormatMemoryAcceleration(new([], null, 0), true) == "No trim\nNo idle" &&
+                Program.FormatMemoryAcceleration(new([], null, 0, IdleProcessCount: 2), true) == "No trim\nCheck failed" &&
+                Program.FormatMemoryAcceleration(new([], null, 0, HasRecentSamples: false), true) == "Waiting\nSamples" &&
+                Program.FormatMemoryAcceleration(new([trim], null, 1), true) == "WS\nN/A\nRAM N/A",
                 "区分没有候选、等待采样、读数未知和实际测得的零下降");
             var missing = trim with { Status = "skipped:process_gone" };
             var small = trim with { Status = "skipped:ws_below_threshold" };
-            Check(Program.FormatMemoryAcceleration(new([missing], null, 1), true) == "无整理项\n候选进程已退出" &&
-                Program.FormatMemoryAcceleration(new([missing, small], null, 2), true) == "无整理项\n未达内存门槛" &&
+            Check(Program.FormatMemoryAcceleration(new([missing], null, 1), true) == "No trim\nExited" &&
+                Program.FormatMemoryAcceleration(new([missing, small], null, 2), true) == "No trim\nBelow limit" &&
                 Program.FormatMemoryAcceleration(new([small, trim with { Status = "blocked:foreground" }], null, 2), true)
-                == "无整理项\n详情见事件记录",
+                == "No trim\nSee events",
                 "整理反馈应区分候选已退出、工作集未达门槛和其他跳过原因");
             ResourceDockWindow.CheckBehavior(Check);
             var database = Path.Combine(outputDirectory, "monitor-test-" + Guid.NewGuid().ToString("N") + ".db");
