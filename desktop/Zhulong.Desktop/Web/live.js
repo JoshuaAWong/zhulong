@@ -561,6 +561,7 @@
   }
 
   let thermalSnapshot = null, thermalRequest = null;
+  const thermalScaleC = 120;
   const showingTemperatures = () => !document.hidden && !$("#temperatures").hidden;
   function renderTemperaturePage(snapshot) {
     const metrics = snapshot?.metrics || {};
@@ -572,11 +573,17 @@
       if (reading.hot) hotCount++;
       const article = node("article", undefined, "thermal-card");
       article.classList.toggle("thermal-hot", reading.hot);
+      if (reading.valid) {
+        const temperature = Math.max(0, Math.min(thermalScaleC, item.value));
+        article.style.setProperty("--thermal-level", (temperature / thermalScaleC * 100) + "%");
+      }
       const header = node("div", undefined, "thermal-card-head");
       header.append(node("h4", title), node("span", reading.state, "thermal-state"));
       const value = node("strong", reading.valid ? number(item.value) : "—", "thermal-value");
       if (reading.valid) value.append(node("small", "°C"));
-      article.append(header, value);
+      article.append(header);
+      if (item?.hardwareModel) article.append(node("div", item.hardwareModel, "thermal-model"));
+      article.append(value);
       if (source) article.append(node("div", source, "thermal-source"));
       const footer = node("div", undefined, "thermal-meta");
       if (Number.isFinite(item?.highTemperatureC)) footer.append(node("span", "提示线 " + item.highTemperatureC + "°C"));

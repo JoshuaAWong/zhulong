@@ -1,3 +1,4 @@
+using Microsoft.Win32;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
@@ -14,6 +15,7 @@ internal sealed class SlowMetrics(RuntimeSettings settings) : IDisposable
     static readonly string[] GpuKeys = ["gpu_temp", "gpu_util", "gpu_mem_used", "gpu_mem_total"];
     static readonly string[] DiskKeys = ["io_read_mb_s", "io_write_mb_s", "disk_total_gb", "disk_free_gb", "disk_used_percent", "disk_temp_c"];
     static readonly string[] PingKeys = ["ping_gw_ms", "ping_net_ms", "ping_jitter_ms"];
+    static readonly Lazy<string?> CpuModel = new(ReadCpuModel);
     readonly object gate = new();
     readonly CpuTemperatureSensor cpuSensor = new();
     readonly SemaphoreSlim running = new(1, 1);
@@ -59,7 +61,25 @@ internal sealed class SlowMetrics(RuntimeSettings settings) : IDisposable
     async Task CpuAsync(CancellationToken token)
     {
         var sample = await cpuSensor.ReadAsync(token);
-        Publish(new() { [CoreTempSensor.MetricName] = sample });
+        Publish(new() { [CoreTempSensor.MetricName] = sample with { HardwareModel = CpuModel.Value } });
+    }
+    static string? ReadCpuModel()
+    {
+        try
+        {
+            using var processors = Registry.LocalMachine.OpenSubKey(@"HARDWARE\DESCRIPTION\System\CentralProcessor");
+            if (processors is null) return null;
+
+            // 温度可能取自任意封装。所有逻辑处理器型号一致时才附加机型。
+            var models = processors.GetSubKeyNames().Select(name =>
+            {
+                using var processor = processors.OpenSubKey(name);
+                return (processor?.GetValue("ProcessorNameString") as string)?.Trim();
+            }).Distinct(StringComparer.OrdinalIgnoreCase).Take(2).ToArray();
+            return models.Length == 1 && !string.IsNullOrWhiteSpace(models[0]) ? models[0] : null;
+        }
+        catch (Exception error) when (error is UnauthorizedAccessException or System.Security.SecurityException or IOException)
+        { return null; }
     }
     void Publish(Dictionary<string, MetricValue> update, bool replaceDiskTemperatures = false)
     {
@@ -89,7 +109,7 @@ internal sealed class SlowMetrics(RuntimeSettings settings) : IDisposable
         { Publish(Unknown(GpuKeys, "not_installed_cached", "nvidia-smi")); return; }
         using var process = new Process { StartInfo = new ProcessStartInfo("nvidia-smi")
         { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true } };
-        process.StartInfo.ArgumentList.Add("--query-gpu=temperature.gpu,utilization.gpu,memory.used,memory.total");
+        process.StartInfo.ArgumentList.Add("--query-gpu=temperature.gpu,utilization.gpu,memory.used,memory.total,name");
         process.StartInfo.ArgumentList.Add("--format=csv,noheader,nounits");
         var started = false;
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -103,12 +123,7 @@ internal sealed class SlowMetrics(RuntimeSettings settings) : IDisposable
             var output = await outputTask;
             await errorTask;
             if (process.ExitCode != 0) { Publish(Unknown(GpuKeys, "unavailable", "nvidia-smi")); return; }
-            var fields = output.Split('\n', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault()?.Split(',') ?? [];
-            var update = Unknown(GpuKeys, "unavailable", "NVIDIA首张显卡");
-            for (var i = 0; i < Math.Min(fields.Length, 4); i++)
-                if (double.TryParse(fields[i].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var value) && double.IsFinite(value))
-                    SystemMonitor.Put(update, DateTimeOffset.UtcNow, GpuKeys[i], i >= 2 ? value / 1024 : value, Unit(GpuKeys[i]), "NVIDIA首张显卡");
-            Publish(update);
+            Publish(ParseGpu(output));
         }
         catch (Win32Exception error)
         {
@@ -128,6 +143,24 @@ internal sealed class SlowMetrics(RuntimeSettings settings) : IDisposable
             token.ThrowIfCancellationRequested();
         }
         catch (IOException) { Publish(Unknown(GpuKeys, "unavailable", "nvidia-smi")); }
+    }
+
+    internal static Dictionary<string, MetricValue> ParseGpu(string output)
+    {
+        const string source = "NVIDIA首张显卡";
+        // 第五列保留完整名称，型号与温度均使用同一行。
+        var fields = output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .FirstOrDefault()?.Split(',', 5, StringSplitOptions.TrimEntries) ?? [];
+        var update = Unknown(GpuKeys, "unavailable", source);
+        var now = DateTimeOffset.UtcNow;
+        for (var i = 0; i < Math.Min(fields.Length, GpuKeys.Length); i++)
+            if (double.TryParse(fields[i], NumberStyles.Float, CultureInfo.InvariantCulture, out var value) && double.IsFinite(value))
+                SystemMonitor.Put(update, now, GpuKeys[i], i >= 2 ? value / 1024 : value, Unit(GpuKeys[i]), source);
+
+        var model = fields.Length == 5 ? fields[4].Trim('"').Trim() : null;
+        if (model is not (null or "" or "N/A" or "[N/A]" or "[Not Supported]"))
+            update[GpuKeys[0]] = update[GpuKeys[0]] with { HardwareModel = model };
+        return update;
     }
 
     async Task PingAsync(CancellationToken token)
@@ -203,26 +236,23 @@ internal sealed class SlowMetrics(RuntimeSettings settings) : IDisposable
         var available = false;
         var primed = false;
         uint foundDisks = 0;
-        short? hottest = null;
-        string? hottestDrive = null;
-        var hottestSampledAt = now;
+        MetricValue? hottest = null;
         for (var disk = 0; disk < 32; disk++)
         {
             token.ThrowIfCancellationRequested();
             var counters = NativeCounters.Disk(disk);
-            var (present, temperature) = NativeDiskTemperature.Read(disk);
+            var (present, temperature, model) = NativeDiskTemperature.Read(disk);
             if (present || counters.HasValue)
             {
                 var name = "PhysicalDrive" + disk;
                 var sampledAt = DateTimeOffset.UtcNow;
-                SystemMonitor.Put(update, sampledAt, $"disk_{disk}_temp_c", temperature, "°C", name);
+                var key = $"disk_{disk}_temp_c";
+                SystemMonitor.Put(update, sampledAt, key, temperature, "°C", name);
+                var sample = update[key] with { HardwareModel = model };
+                update[key] = sample;
                 if (!temperature.HasValue) missingTemperatures.Add(disk);
-                if (temperature.HasValue && (!hottest.HasValue || temperature.Value > hottest.Value))
-                {
-                    hottest = temperature;
-                    hottestDrive = name;
-                    hottestSampledAt = sampledAt;
-                }
+                if (temperature.HasValue && (hottest is null || temperature.Value > hottest.Value))
+                    hottest = sample;
             }
             if (counters is not { } current) { previousDisks.Remove(disk); continue; }
             foundDisks |= 1u << disk;
@@ -243,7 +273,7 @@ internal sealed class SlowMetrics(RuntimeSettings settings) : IDisposable
         Volatile.Write(ref readableDisks, foundDisks);
         SystemMonitor.Put(update, now, "io_read_mb_s", primed ? read : null, "MB/s", busiest, primed ? "ok" : available ? "warming" : "unavailable");
         SystemMonitor.Put(update, now, "io_write_mb_s", primed ? write : null, "MB/s", busiest, primed ? "ok" : available ? "warming" : "unavailable");
-        SystemMonitor.Put(update, hottestSampledAt, "disk_temp_c", hottest, "°C", hottestDrive);
+        if (hottest is not null) update["disk_temp_c"] = hottest with { Name = "disk_temp_c" };
         double total = 0, free = 0, maximum = -1;
         string? fullest = null;
         foreach (var drive in DriveInfo.GetDrives())

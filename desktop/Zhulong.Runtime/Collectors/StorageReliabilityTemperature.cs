@@ -46,10 +46,11 @@ internal static class StorageReliabilityTemperature
         {
             var name = $"disk_{number}_temp_c";
             if (!native.TryGetValue(name, out var disk) || disk.Value.HasValue) continue;
-            SystemMonitor.Put(update, sampledAt, name, temperature, "°C", disk.Label);
+            var sample = disk with { Value = temperature, State = "ok", SampledAt = sampledAt };
+            update[name] = sample;
             if (hottest.HasValue && temperature <= hottest) continue;
             hottest = temperature;
-            SystemMonitor.Put(update, sampledAt, "disk_temp_c", temperature, "°C", disk.Label);
+            update["disk_temp_c"] = sample with { Name = "disk_temp_c" };
         }
         return update;
     }

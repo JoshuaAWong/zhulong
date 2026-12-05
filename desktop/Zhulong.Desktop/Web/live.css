@@ -408,15 +408,22 @@ html[data-usage-card] body>:not(.kimi-card-window) { display:none!important; }
 .thermal-group { margin-top:16px; }
 .thermal-group h3 { margin:0 0 8px; color:var(--ink); font-size:14px; font-weight:600; }
 .thermal-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,185px),1fr)); gap:8px; }
-.thermal-card { display:flex; flex-direction:column; min-width:0; padding:14px 16px 10px; border:1px solid var(--line); border-radius:10px; background:var(--surface); color:var(--ink); }
+.thermal-card { --thermal-water:var(--chart); position:relative; isolation:isolate; overflow:hidden; display:flex; flex-direction:column; min-width:0; padding:14px 16px 10px; border:1px solid var(--line); border-radius:10px; background:var(--surface); color:var(--ink); }
+.thermal-card::before {
+  content:""; position:absolute; z-index:-1; inset:auto 0 0; height:var(--thermal-level,0%); pointer-events:none;
+  background:
+    linear-gradient(90deg,transparent 32%,color-mix(in srgb,var(--thermal-water) 56%,transparent) 68%,transparent) top / 100% 1px no-repeat,
+    linear-gradient(transparent,color-mix(in srgb,var(--thermal-water) 14%,transparent) 3px,color-mix(in srgb,var(--thermal-water) 23%,transparent));
+}
 .thermal-card-head h4 { margin:0; font-size:13px; font-weight:600; overflow-wrap:anywhere; }
+.thermal-model { font-size:12px; font-weight:600; line-height:1.45; margin-top:3px; overflow-wrap:anywhere; }
 .thermal-state,.thermal-source,.thermal-meta { font-size:11px; color:var(--muted); }
 .thermal-state { white-space:nowrap; }
 .thermal-value { margin:6px 0 3px; font:600 30px/1.2 var(--body,sans-serif); font-variant-numeric:tabular-nums; }
 .thermal-value small { margin-left:3px; font-size:14px; font-weight:400; }
 .thermal-source { overflow-wrap:anywhere; margin-bottom:5px; }
 .thermal-meta { margin-top:auto; padding-top:6px; font-variant-numeric:tabular-nums; }
-.thermal-card.thermal-hot { border-color:var(--thermal-red); background:color-mix(in srgb,var(--thermal-red) 9%,var(--surface)); }
+.thermal-card.thermal-hot { --thermal-water:var(--thermal-red); border-color:var(--thermal-red); background:color-mix(in srgb,var(--thermal-red) 9%,var(--surface)); }
 .thermal-hot :is(.thermal-value,.thermal-state) { color:var(--thermal-red); }
 .live-device-temperature.thermal-hot strong { color:#a62d32; }
 [data-theme="dark"] .live-device-temperature.thermal-hot strong { color:#ff9895; }

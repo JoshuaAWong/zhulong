@@ -8,6 +8,9 @@ public sealed record ProcessRow(int Pid, string Name, double MemoryGb, double? C
 public sealed record MetricValue(string Name, double? Value, string Unit,
     string? Label = null, string State = "ok", DateTimeOffset? SampledAt = null)
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? HardwareModel { get; init; }
+
     // 仅作界面提示，未标定探头也只使用设备类别的显示线。
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? HighTemperatureC => Name switch

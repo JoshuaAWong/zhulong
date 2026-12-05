@@ -299,6 +299,7 @@ public static partial class RuntimeSafetyTests
         CheckMuMuIdentity(Check, now);
         CheckLimitCoverage(Check);
         CheckDiskTemperatureFallback(Check, now);
+        CheckGpuTemperatureModel(Check);
         CheckCommitGrowth(Check, now.UtcTicks);
         CheckCpuTemperature(Check, now);
         return assertions;
@@ -385,18 +386,37 @@ public static partial class RuntimeSafetyTests
 
     static void CheckDiskTemperatureFallback(Action<bool, string> check, DateTimeOffset now)
     {
+        var descriptor = new byte[64];
+        BinaryPrimitives.WriteUInt32LittleEndian(descriptor.AsSpan(4), (uint)descriptor.Length);
+        BinaryPrimitives.WriteUInt32LittleEndian(descriptor.AsSpan(16), 40);
+        "Fixture SSD"u8.CopyTo(descriptor.AsSpan(40));
+        check(NativeDiskTemperature.ReadModel(descriptor) == "Fixture SSD", "设备描述符中的产品字段用于显示物理磁盘型号");
+        BinaryPrimitives.WriteUInt32LittleEndian(descriptor.AsSpan(16), (uint)descriptor.Length);
+        check(NativeDiskTemperature.ReadModel(descriptor) is null, "设备描述符中越界的产品字段保持未知");
+
         var native = new Dictionary<string, MetricValue>
         {
             ["disk_temp_c"] = new("disk_temp_c", 43, "°C", "PhysicalDrive1"),
             ["disk_1_temp_c"] = new("disk_1_temp_c", 43, "°C", "PhysicalDrive1"),
-            ["disk_0_temp_c"] = new("disk_0_temp_c", null, "°C", "PhysicalDrive0", "unavailable"),
+            ["disk_0_temp_c"] = new("disk_0_temp_c", null, "°C", "PhysicalDrive0", "unavailable") { HardwareModel = "Fixture SSD" },
         };
         var cool = StorageReliabilityTemperature.Supplement(native, new() { [0] = 38, [1] = 60, [9] = 70 }, now);
-        check(cool.Count == 1 && cool["disk_0_temp_c"] is { Value: 38, Label: "PhysicalDrive0", State: "ok" },
-            "备用盘温只补本轮存在的缺数盘，保留更热的原生读数");
+        check(cool.Count == 1 && cool["disk_0_temp_c"] is { Value: 38, Label: "PhysicalDrive0", State: "ok", HardwareModel: "Fixture SSD" },
+            "备用盘温只补本轮存在的缺数盘，保留型号和更热的原生读数");
         var hot = StorageReliabilityTemperature.Supplement(native, new() { [0] = 48 }, now);
-        check(hot["disk_temp_c"] is { Value: 48, Label: "PhysicalDrive0" }, "备用盘温参与最高盘温和来源计算");
+        check(hot["disk_temp_c"] is { Value: 48, Label: "PhysicalDrive0", HardwareModel: "Fixture SSD" },
+            "备用盘温参与最高盘温、来源和型号计算");
         check(StorageReliabilityTemperature.Supplement(native, [], now).Count == 0, "备用接口缺数不发布空值覆盖正常读数");
+    }
+
+    static void CheckGpuTemperatureModel(Action<bool, string> check)
+    {
+        var metrics = SlowMetrics.ParseGpu("45.75, 58, 1024, 8192, NVIDIA Test GPU\r\n71, 99, 2048, 8192, NVIDIA Other GPU");
+        check(metrics["gpu_temp"] is { Value: 45.75, Label: "NVIDIA首张显卡", HardwareModel: "NVIDIA Test GPU" } &&
+            metrics["gpu_mem_used"].Value == 1, "显卡型号与首张显卡的读数使用同一行并保留显存单位");
+        var unnamed = SlowMetrics.ParseGpu("45, N/A, 1024, 8192, [N/A]");
+        check(unnamed["gpu_temp"] is { Value: 45, Label: "NVIDIA首张显卡", HardwareModel: null } &&
+            unnamed["gpu_util"].Value is null, "显卡型号不可用时仍显示正常温度，缺数指标保持未知");
     }
 
     static void CheckLimitCoverage(Action<bool, string> check)
