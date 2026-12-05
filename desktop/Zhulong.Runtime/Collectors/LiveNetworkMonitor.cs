@@ -4,7 +4,7 @@ using Zhulong.Core;
 
 namespace Zhulong.Runtime.Collectors;
 
-internal sealed class LiveNetworkMonitor
+internal sealed class LiveNetworkMonitor(TimeSpan maxGap)
 {
     readonly record struct Octets(ulong In, ulong Out);
 
@@ -15,14 +15,15 @@ internal sealed class LiveNetworkMonitor
     {
         var current = ReadCounters();
         var tick = Stopwatch.GetTimestamp();
-        var elapsed = Stopwatch.GetElapsedTime(previousTick, tick).TotalSeconds;
+        var elapsed = Stopwatch.GetElapsedTime(previousTick, tick);
         var baseline = previous;
         previous = current;
         previousTick = tick;
         var timestamp = DateTimeOffset.UtcNow;
 
-        // 网卡重连、拓扑变化或计数重置后先重建基线，空闲时才返回真零。
-        if (current is null || current.Count == 0 || baseline is null || baseline.Count != current.Count || elapsed <= 0)
+        // 网卡重连、计数重置或休眠导致采样长时间中断时重建基线，空闲时才返回真零。
+        if (current is null || current.Count == 0 || baseline is null || baseline.Count != current.Count ||
+            elapsed <= TimeSpan.Zero || elapsed > maxGap)
             return new(timestamp, null, null);
         double down = 0, up = 0;
         foreach (var (luid, counters) in current)
@@ -32,7 +33,7 @@ internal sealed class LiveNetworkMonitor
             down += counters.In - prior.In;
             up += counters.Out - prior.Out;
         }
-        return new(timestamp, down / elapsed, up / elapsed);
+        return new(timestamp, down / elapsed.TotalSeconds, up / elapsed.TotalSeconds);
     }
 
     static Dictionary<ulong, Octets>? ReadCounters()

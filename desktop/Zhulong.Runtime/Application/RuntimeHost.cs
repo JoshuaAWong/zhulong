@@ -17,6 +17,9 @@ public sealed record ManualTrimReport(IReadOnlyList<ActionResult> Results, long?
 public sealed class RuntimeHost : IDisposable
 {
     public const string MarkStallAction = "mark-stall";
+    static readonly TimeSpan OpenNetworkPeriod = TimeSpan.FromSeconds(1), DockedNetworkPeriod = TimeSpan.FromSeconds(3),
+        NetworkFreshness = TimeSpan.FromSeconds(6);
+    sealed record NetworkSample(LiveNetworkReadout Value, long ObservedAt);
     readonly object storeGate=new(), lifecycleGate=new(), decisionGate=new();
     readonly string directory;
     readonly MonitorStore store;
@@ -39,13 +42,21 @@ public sealed class RuntimeHost : IDisposable
     int started, refreshMemoryNotices;double pausedUntil,mutedUntil,nextThrottle;SystemSnapshot? latest;
     NativeCounters.CoreTimes[] readoutBaseline = [];
     LiveSystemReadout? liveReadout;
-    LiveNetworkReadout? liveNetwork;
+    NetworkSample? liveNetwork;
+    bool liveNetworkExpanded;
     CancellationTokenSource? liveNetworkCancellation;
     Task liveNetworkTask = Task.CompletedTask;
     public RuntimeSettings Settings {get;}
     public IReadOnlyList<CommitLimitStatus> CommitLimitStatuses => commitLimits.Statuses;
     public LiveSystemReadout? LiveReadout => Volatile.Read(ref liveReadout);
-    public LiveNetworkReadout? LiveNetwork => Volatile.Read(ref liveNetwork);
+    public LiveNetworkReadout? LiveNetwork
+    {
+        get
+        {
+            var sample = Volatile.Read(ref liveNetwork);
+            return sample is not null && Stopwatch.GetElapsedTime(sample.ObservedAt) <= NetworkFreshness ? sample.Value : null;
+        }
+    }
     public event Action<SystemSnapshot>? Sampled;
     public event Action<RuntimeEvent>? Notified;
     public event Action<MemoryAlertNotice>? MemoryNoticeChanged;
@@ -127,6 +138,11 @@ public sealed class RuntimeHost : IDisposable
     public string MarkStall() => stopped.IsCancellationRequested ? "烛龙正在退出。" :
         stallWindow.Mark(Stopwatch.GetTimestamp(), DateTimeOffset.UtcNow);
 
+    public void SetLiveNetworkExpanded(bool expanded)
+    {
+        lock (lifecycleGate) liveNetworkExpanded = expanded;
+    }
+
     public void SetLiveNetworkEnabled(bool enabled)
     {
         lock (lifecycleGate)
@@ -135,6 +151,7 @@ public sealed class RuntimeHost : IDisposable
             {
                 liveNetworkCancellation?.Cancel();
                 liveNetworkCancellation = null;
+                liveNetworkExpanded = false;
                 Volatile.Write(ref liveNetwork, null);
             }
             else if (stopTask is null && !stopped.IsCancellationRequested && liveNetworkCancellation is null)
@@ -151,21 +168,24 @@ public sealed class RuntimeHost : IDisposable
     {
         try
         {
-            // 收起和立即重展时等待前一轮释放原生表，再从空基线开始。
+            // 隐藏后重新启用时先等上一轮释放原生表。悬停切换不重建基线，也不重置本轮等待。
             await previous.ConfigureAwait(false);
-            var monitor = new LiveNetworkMonitor();
-            using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
-            do
+            var monitor = new LiveNetworkMonitor(NetworkFreshness);
+            bool first = true;
+            while (!source.IsCancellationRequested)
             {
-                if (source.IsCancellationRequested) break;
                 var current = monitor.Read();
+                bool expanded;
                 lock (lifecycleGate)
                 {
                     if (liveNetworkCancellation != source) break;
-                    Volatile.Write(ref liveNetwork, current);
+                    Volatile.Write(ref liveNetwork, new NetworkSample(current, Stopwatch.GetTimestamp()));
+                    expanded = liveNetworkExpanded;
                 }
-                LiveNetworkChanged?.Invoke(current);
-            } while (await timer.WaitForNextTickAsync(source.Token).ConfigureAwait(false));
+                if (expanded) LiveNetworkChanged?.Invoke(current);
+                await Task.Delay(first || expanded ? OpenNetworkPeriod : DockedNetworkPeriod, source.Token).ConfigureAwait(false);
+                first = false;
+            }
         }
         catch (OperationCanceledException) when (source.IsCancellationRequested) { }
         catch (Exception error) when (error is not (OutOfMemoryException or StackOverflowException))

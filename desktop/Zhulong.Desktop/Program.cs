@@ -120,7 +120,8 @@ internal static class Program
                 });
                 hub.LiveNetworkChanged += value => application.Dispatcher.BeginInvoke(() =>
                 {
-                    if (!quitting && ReferenceEquals(hub.LiveNetwork, value)) resourceDock?.ApplyNetwork(value);
+                    if (!quitting && resourceDock is { IsExpanded: true } dock && ReferenceEquals(hub.LiveNetwork, value))
+                        dock.ApplyNetwork(value);
                 });
                 registration = ThreadPool.RegisterWaitForSingleObject(wake,
                     (_, _) => application.Dispatcher.BeginInvoke(OpenWindow), null, Timeout.Infinite, false);
@@ -219,8 +220,8 @@ internal static class Program
         var runtime = hub!;
         dock.ExpandedChanged += expanded =>
         {
-            runtime.SetLiveNetworkEnabled(expanded);
-            if (!expanded) dock.ApplyNetwork(null);
+            runtime.SetLiveNetworkExpanded(expanded);
+            if (expanded) dock.ApplyNetwork(runtime.LiveNetwork);
         };
         dock.Closed += (_, _) =>
         {
@@ -235,6 +236,7 @@ internal static class Program
         dock.ApplyLive(hub!.LiveReadout);
         dock.Show();
         resourceDock = dock;
+        runtime.SetLiveNetworkEnabled(true);
     }
 
     internal static string RestartMenuLabel(string programDirectory)

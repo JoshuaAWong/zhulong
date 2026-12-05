@@ -72,6 +72,7 @@ internal sealed class ResourceDockWindow : Window
     internal event Action? UsageCardRequested;
     internal event Action? HideRequested;
     internal event Action<bool>? ExpandedChanged;
+    internal bool IsExpanded => opened;
 
     enum AccelerationPhase { Idle, Animating, Waiting, Result, Restoring }
 
