@@ -101,7 +101,8 @@ internal sealed partial class KimiSubscriptionPages(string dataDirectory)
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token);
         var session = new Session(interactive, lifetime);
         inUse.Add(profile, session);
-        if (!interactive) lifetime.CancelAfter(TimeSpan.FromSeconds(22));
+        // 官网页面壳可能先就绪，再等十余秒才填入实际额度，须给稳定读数留出时间。
+        if (!interactive) lifetime.CancelAfter(TimeSpan.FromSeconds(30));
         using var view = new WebView2();
         var window = new Window { Width = 920, Height = 720, Title = "烛龙 · Kimi 官方订阅页", ShowInTaskbar = false };
         var closed = false;
@@ -187,7 +188,10 @@ internal sealed partial class KimiSubscriptionPages(string dataDirectory)
             confirmedReadings[profile] = (Stopwatch.GetTimestamp(), confirmed);
             return confirmed;
         }
-        catch (OperationCanceledException) when (!token.IsCancellationRequested) { return new(interactive ? "not_confirmed" : "unavailable"); }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        {
+            return new(interactive ? "not_confirmed" : closed || removed.Contains(id) ? "unavailable" : "timeout");
+        }
         catch (Exception error) when (IsPageError(error)) { return new("unavailable"); }
         finally
         {

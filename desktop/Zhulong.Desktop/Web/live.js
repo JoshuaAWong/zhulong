@@ -1060,6 +1060,8 @@
       const problem = account.subscription_state === "login_required" ? "订阅页登录已失效。" : "此来源尚未与官方订阅页配对。";
       const where = nativeBridge && !cardOnly ? "点" : "在烛龙主窗口点";
       card.append(node("p", problem + (action ? where + "「" + action + "」可恢复网页读数。" : ""), "fine-print"));
+    } else if (missing.length && account.subscription_state === "timeout") {
+      card.append(node("p", "官方订阅页读取超时，稍后会自动重试。", "fine-print"));
     } else if (missing.length && account.subscription_state === "unavailable") {
       card.append(node("p", "本次未能读取官方订阅页。", "fine-print"));
     }

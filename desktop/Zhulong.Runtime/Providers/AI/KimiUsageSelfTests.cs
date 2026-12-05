@@ -29,6 +29,18 @@ internal static class KimiUsageSelfTests
             "CLI 的五小时、周、月额度应分别保留实际用量与各自的重置时间");
 
         var fixture = Path.GetFullPath(Path.Combine(directory, "kimi-" + Guid.NewGuid().ToString("N")));
+        Directory.CreateDirectory(fixture);
+        var firstAccount = new KimiWebAccounts.Entry(KimiWebAccounts.NewAccountId(), "测试甲", true, "甲", null, Guid.NewGuid());
+        var secondAccount = new KimiWebAccounts.Entry(KimiWebAccounts.NewAccountId(), "测试乙", true, "乙", null, Guid.NewGuid());
+        var thirdAccount = new KimiWebAccounts.Entry(KimiWebAccounts.NewAccountId(), "测试丙", false, "丙", null, Guid.NewGuid());
+        File.WriteAllText(Path.Combine(fixture, "kimi-web-accounts.json"),
+            JsonSerializer.Serialize(new[] { firstAccount, secondAccount, thirdAccount }), Encoding.UTF8);
+        KimiWebAccounts.MoveFirstAsync(fixture, thirdAccount.Id, CancellationToken.None).GetAwaiter().GetResult();
+        Check(KimiWebAccounts.LoadEntries(fixture).SequenceEqual([thirdAccount, firstAccount, secondAccount]),
+            "置顶时必须保留其余账号相对顺序及所有授权版本和身份");
+        KimiWebAccounts.MoveFirstAsync(fixture, thirdAccount.Id, CancellationToken.None).GetAwaiter().GetResult();
+        Check(KimiWebAccounts.Load(fixture).Select(account => account.Id).SequenceEqual([thirdAccount.Id, firstAccount.Id, secondAccount.Id]),
+            "重复置顶须维持已存储的网页账号顺序");
         var home = Path.Combine(fixture, "profiles", "default");
         var today = DateTime.Now.Date;
         var stamp = new DateTimeOffset(today.AddHours(12)).ToUnixTimeMilliseconds();

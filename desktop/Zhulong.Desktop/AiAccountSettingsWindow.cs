@@ -328,9 +328,17 @@ internal sealed class AiAccountSettingsWindow : Window
             if (current.Count == 0) accounts.Children.Add(Note("尚未绑定网页账号。"));
             foreach (var account in current)
             {
+                var first = Button("置顶");
+                first.IsEnabled = current[0].Id != account.Id;
+                System.Windows.Automation.AutomationProperties.SetName(first, $"置顶 {account.Label}");
+                first.Click += async (_, _) => await RunAsync(async token =>
+                {
+                    await KimiWebAccounts.MoveFirstAsync(directory, account.Id, token);
+                    return (null, $"「{account.Label}」已移到第一位。");
+                });
                 var remove = Button("删除绑定");
                 System.Windows.Automation.AutomationProperties.SetName(remove, $"删除绑定 {account.Label}");
-                var (alias, save) = AddKimiAliasRow(accounts, account.Id, account.Label, account.Domestic ? "国内" : "国际", remove);
+                var (alias, save) = AddKimiAliasRow(accounts, account.Id, account.Label, account.Domestic ? "国内" : "国际", remove, first);
                 alias.TextChanged += (_, _) => save.IsEnabled = alias.Text.Trim() is { Length: > 0 } name && name != account.Label;
                 save.Click += async (_, _) => await RunAsync(async token =>
                 {
@@ -353,10 +361,11 @@ internal sealed class AiAccountSettingsWindow : Window
         }
     }
 
-    (TextBox Alias, Button Save) AddKimiAliasRow(Panel parent, string id, string label, string source, Button? remove = null)
+    (TextBox Alias, Button Save) AddKimiAliasRow(Panel parent, string id, string label, string source, Button? remove = null, Button? first = null)
     {
         var row = new DockPanel();
         if (remove is not null) { DockPanel.SetDock(remove, Dock.Right); row.Children.Add(remove); }
+        if (first is not null) { DockPanel.SetDock(first, Dock.Right); row.Children.Add(first); }
         var fieldName = remove is null ? source : label;
         var save = Button("保存备注");
         save.IsEnabled = false;

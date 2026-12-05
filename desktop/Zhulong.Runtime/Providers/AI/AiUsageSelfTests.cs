@@ -475,6 +475,31 @@ public static class AiUsageSelfTests
             handler.Reply(HttpMethod.Get, domesticQuota, new { usages = new { limit_month_total = new { used_ratio = .5, reset_time = reset } } }, bearer: "access-next");
             await source.RefreshAccountAsync(first.Id, token);
             var fetched = BoundAccount().GetProperty("fetched_at").GetDateTimeOffset();
+            var savedRevision = KimiWebAccounts.LoadEntries(data).Single(entry => entry.Id == first.Id).Revision;
+            check(KimiMonthlyQuotaCache.Read(data, first.Id, Guid.NewGuid()) is null,
+                "保存的月额度只允许相同授权版本恢复");
+            await using (var restarted = new AdditionalAiUsage(data, kimiWebClient: client))
+            {
+                var rows = JsonSerializer.SerializeToElement(restarted.Report(kimiOnly: true))[0].GetProperty("accounts");
+                var restored = rows.EnumerateArray().Single(row => row.GetProperty("id").GetString() == first.Id);
+                var restoredMonth = restored.GetProperty("windows")[0];
+                var other = rows.EnumerateArray().Single(row => row.GetProperty("id").GetString() == second.Id);
+                check(restoredMonth.GetProperty("retained").GetBoolean() && restoredMonth.GetProperty("remaining_percent").GetDouble() == 50 &&
+                    restoredMonth.GetProperty("resets_at").GetDateTimeOffset() == reset &&
+                    restoredMonth.GetProperty("fetched_at").GetDateTimeOffset() == fetched &&
+                    restored.GetProperty("next_poll_ms").GetInt64() == 0 &&
+                    other.GetProperty("windows").ValueKind == JsonValueKind.Null,
+                    "重启后只恢复对应账号的原月额度、重置和读取时间，并立即允许自动刷新");
+                handler.Reply(HttpMethod.Get, domesticQuota, new { usages = new { limit_7d = new { used_ratio = .25 } } }, bearer: "access-next");
+                await restarted.RefreshAccountAsync(first.Id, token, onlyIfDue: true);
+                rows = JsonSerializer.SerializeToElement(restarted.Report(kimiOnly: true))[0].GetProperty("accounts");
+                var refreshed = rows.EnumerateArray().Single(row => row.GetProperty("id").GetString() == first.Id);
+                check(refreshed.GetProperty("windows").EnumerateArray().Any(window => window.GetProperty("name").GetString() == "monthTotal" &&
+                    window.GetProperty("fetched_at").GetDateTimeOffset() == fetched && window.GetProperty("retained").GetBoolean()) &&
+                    refreshed.GetProperty("windows").EnumerateArray().Any(window => window.GetProperty("name").GetString() == "limit7d" &&
+                    window.GetProperty("remaining_percent").GetDouble() == 75),
+                    "重启后首次刷新只拿到周额度时，继续保留从磁盘恢复的月度读数");
+            }
             handler.Reply(HttpMethod.Get, domesticQuota, new { }, bearer: "access-next", status: HttpStatusCode.ServiceUnavailable);
             await source.RefreshAccountAsync(first.Id, token);
             var old = BoundAccount();
@@ -520,8 +545,10 @@ public static class AiUsageSelfTests
             await KimiWebAccounts.RemoveAsync(data, first.Id, token);
             pageResult.SetResult(allPeriods);
             await removed;
-            check(!ChangingRows().EnumerateArray().Any(row => row.GetProperty("id").GetString() == first.Id),
-                "已删除的账号，即使原订阅页最后成功，也不能重新出现在账本");
+            check(!ChangingRows().EnumerateArray().Any(row => row.GetProperty("id").GetString() == first.Id) &&
+                KimiMonthlyQuotaCache.Read(data, first.Id, savedRevision) is null &&
+                !File.Exists(Path.Combine(data, "cache", "kimi-monthly-quotas", first.Id + ".json")),
+                "删除账号清理持久月额度，原订阅页稍后返回也不能恢复它");
             check(KimiWebAccounts.Load(data).SequenceEqual([second]) && AiAccountProfiles.ReadKey(data, first.Id, out _) is null,
                 "移除账号须同步删除其凭据");
         }

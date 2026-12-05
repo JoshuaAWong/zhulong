@@ -64,6 +64,7 @@ public static class KimiWebAccounts
             else entries[index] = updated;
             token.ThrowIfCancellationRequested();
             SaveBinding(directory, id, entries, credentials.RefreshToken);
+            if (index >= 0) KimiMonthlyQuotaCache.Forget(directory, id);
             ActiveTokens[(directory, id)] = credentials;
             return updated.View with { LinkedExistingCli = cliLabel is not null, VerifiedIdentity = identity.Identity };
         }
@@ -87,6 +88,23 @@ public static class KimiWebAccounts
         finally { Mutation.Release(); }
     }
 
+    public static async Task MoveFirstAsync(string directory, string id, CancellationToken token)
+    {
+        await Mutation.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            var entries = LoadEntries(directory).ToList();
+            var index = entries.FindIndex(entry => entry.Id == id);
+            if (index < 0) throw new KimiWebAuthException("not_configured");
+            if (index == 0) return;
+            var entry = entries[index];
+            entries.RemoveAt(index);
+            entries.Insert(0, entry);
+            SaveEntries(directory, entries);
+        }
+        finally { Mutation.Release(); }
+    }
+
     public static async Task RemoveAsync(string directory, string id, CancellationToken token)
     {
         await Mutation.WaitAsync(token).ConfigureAwait(false);
@@ -96,7 +114,23 @@ public static class KimiWebAccounts
             if (!entries.Any(entry => entry.Id == id)) return;
             SaveBinding(directory, id, entries.Where(entry => entry.Id != id).ToArray(), null);
             ActiveTokens.Remove((directory, id));
+            KimiMonthlyQuotaCache.Forget(directory, id);
         }
+        finally { Mutation.Release(); }
+    }
+
+    internal static async Task SaveMonthlyAsync(string directory, string id, Guid revision, ProviderQuotaWindow? month,
+        bool discard, CancellationToken token)
+    {
+        await Mutation.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            // 将版本校验和写入放在账号变更锁内，删除或换绑后在途读数不能落盘。
+            if (!LoadEntries(directory).Any(entry => entry.Id == id && entry.Revision == revision)) return;
+            if (discard) KimiMonthlyQuotaCache.Forget(directory, id);
+            else if (month is not null) KimiMonthlyQuotaCache.Write(directory, id, revision, month);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException) { }
         finally { Mutation.Release(); }
     }
 

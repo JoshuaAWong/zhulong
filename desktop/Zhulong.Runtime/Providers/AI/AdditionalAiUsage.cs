@@ -41,6 +41,23 @@ internal sealed class AdditionalAiUsage : IAsyncDisposable
         var source = new ZCodeScanner(zcodePath);
         glm = new(Path.Combine(directory, "glm-usage.db"), "zcode", "glm",
             () => File.Exists(zcodePath), (store, token) => source.ScanBatch(store, 4096, token));
+        RestoreKimiMonths();
+    }
+
+    void RestoreKimiMonths()
+    {
+        try
+        {
+            foreach (var entry in KimiWebAccounts.LoadEntries(directory))
+            {
+                var month = KimiMonthlyQuotaCache.Read(directory, entry.Id, entry.Revision);
+                if (month?.FetchedAt is not { } time) continue;
+                var reading = new ProviderAccountReading("stale", entry.Identity, entry.PlanType, [month]);
+                // 磁盘读数可立即显示，首次自动查询仍须立即开始。
+                accounts[entry.Id] = new(reading, time, entry.Revision, null, null, monotonicMilliseconds() - 60_000, null, null);
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException) { }
     }
 
     LocalUsage KimiLocal(string home, string database)
@@ -143,6 +160,7 @@ internal sealed class AdditionalAiUsage : IAsyncDisposable
                 subscriptionState = reading.State;
             }
             token.ThrowIfCancellationRequested();
+            ProviderQuotaWindow? freshMonth = null;
             lock (gate)
             {
                 var now = DateTimeOffset.UtcNow;
@@ -164,8 +182,14 @@ internal sealed class AdditionalAiUsage : IAsyncDisposable
                 }
                 if (kimiAccount && result.Identity is not null)
                     snapshot = UpdateKimiMonth(snapshot, result, sameKimiBinding ? old : null, now);
+                if (webKimi)
+                    freshMonth = snapshot.Reading.Windows.FirstOrDefault(window => window.Name == "monthTotal" &&
+                        !window.Retained && window.FetchedAt == now);
                 accounts[id] = snapshot;
             }
+            if (webKimi && kimiRevision is { } revision && (freshMonth is not null || subscriptionState == "account_mismatch"))
+                await KimiWebAccounts.SaveMonthlyAsync(directory, id, revision, freshMonth, subscriptionState == "account_mismatch", token)
+                    .ConfigureAwait(false);
         }
         finally
         {
@@ -214,7 +238,17 @@ internal sealed class AdditionalAiUsage : IAsyncDisposable
             // 页面读取期间允许删除或重新绑定；Report 只发布仍匹配当前版本的快照。
             return (page.Merge(new("ok", entry.Identity, entry.PlanType, [])), entry.Revision, page.State);
         }
-        var (official, revision) = await KimiWebAccounts.ReadAsync(directory, id, token, kimiWebClient, entry.Revision).ConfigureAwait(false);
+        ProviderAccountReading official;
+        Guid? revision;
+        try
+        {
+            (official, revision) = await KimiWebAccounts.ReadAsync(directory, id, token, kimiWebClient, entry.Revision).ConfigureAwait(false);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or Win32Exception)
+        {
+            official = new("unavailable", entry.Identity, entry.PlanType, []);
+            revision = entry.Revision;
+        }
         if (revision != entry.Revision || official.Identity != entry.Identity) return (official, revision, null);
         return (page?.Merge(official) ?? official, revision, page?.State);
     }
