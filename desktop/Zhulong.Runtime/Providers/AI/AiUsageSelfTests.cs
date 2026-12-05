@@ -85,8 +85,13 @@ public static class AiUsageSelfTests
         await source.RefreshAccountAsync("kimi-secondary", token, onlyIfDue: true);
         check(calls.SequenceEqual([primary, secondary, secondary, primary]), "满一分钟可自动更新；手动刷新应即时查询，失败后也按账号限频");
         var stale = Rows()[1];
+        var staleWindows = stale.GetProperty("windows").EnumerateArray().ToDictionary(window => window.GetProperty("name").GetString()!);
         check(stale.GetProperty("state").GetString() == "stale" && stale.GetProperty("fetched_at").GetDateTimeOffset() == rows[1].GetProperty("fetched_at").GetDateTimeOffset() &&
-            stale.GetProperty("windows")[0].GetProperty("remaining_percent").ValueKind == JsonValueKind.Null, "同一账号临时失败保留上次成功时间，旧额度标为过期");
+            staleWindows["limit5h"].GetProperty("remaining_percent").GetDouble() == 62.5 &&
+            staleWindows["limit7d"].GetProperty("remaining_percent").GetDouble() == 75 &&
+            staleWindows["limit7d"].GetProperty("retained").GetBoolean() &&
+            staleWindows["monthCode"].GetProperty("remaining_percent").ValueKind == JsonValueKind.Null,
+            "整账号刷新失败时保留未重置窗口的历史额度，已重置的短周期不使用旧余额");
         secondIdentity = null;
         await source.RefreshAccountAsync("kimi-secondary", token);
         check(Rows()[1].GetProperty("windows").GetArrayLength() == 0, "重新读取未确认身份时不得沿用旧 Kimi 额度");

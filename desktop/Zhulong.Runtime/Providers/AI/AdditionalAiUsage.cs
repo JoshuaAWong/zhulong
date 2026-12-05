@@ -364,23 +364,28 @@ internal sealed class AdditionalAiUsage : IAsyncDisposable
     {
         var reading = snapshot?.Reading;
         var state = AccountState(snapshot, now, overrideState);
+        var kimi = source is "kimi_web_oauth" or "kimi_local_api";
         long? nextPollMs = null;
-        if (source is "kimi_web_oauth" or "kimi_local_api")
+        if (kimi)
             nextPollMs = (source != "kimi_web_oauth" || snapshot is not null) && accounts.TryGetValue(id, out var last)
                 ? Math.Max(0, 60_000 - (monotonicMilliseconds() - last.AttemptedAt)) : 0;
         var wallet = overrideState is null ? reading?.Wallet : null;
         var windows = overrideState is null ? reading?.Windows.Select(window =>
         {
             var seconds = window.ResetsAt is { } reset ? Math.Max(0, Math.Ceiling((reset - now).TotalSeconds)) : (double?)null;
-            var status = seconds == 0 ? "awaiting_refresh" : window.Retained ? "stale" : state == "ok" ? "fresh" : state;
+            // 已过重置的短周期等新读数，月度完整历史仍可查阅。
+            var retained = window.Retained || kimi && (seconds == 0
+                ? window.Name == "monthTotal" && window.FetchedAt.HasValue
+                : state == "stale");
+            var status = seconds == 0 ? "awaiting_refresh" : retained ? "stale" : state == "ok" ? "fresh" : state;
             return new
             {
                 name = window.Name, used_percent = window.UsedPercent,
-                remaining_percent = (status == "fresh" || window.Retained) && window.UsedPercent is { } used ? Math.Clamp(100 - used, 0, 100) : (double?)null,
+                remaining_percent = (status == "fresh" || retained) && window.UsedPercent is { } used ? Math.Clamp(100 - used, 0, 100) : (double?)null,
                 resets_at = window.ResetsAt, remaining_seconds = seconds, window_minutes = window.WindowMinutes,
                 total_units = window.TotalUnits, used_units = window.UsedUnits, unit = window.Unit, source = window.Source, status,
-                fetched_at = window.FetchedAt ?? (source is "kimi_web_oauth" or "kimi_local_api" ? snapshot?.Time : null),
-                retained = window.Retained
+                fetched_at = window.FetchedAt ?? (kimi ? snapshot?.Time : null),
+                retained
             };
         }).ToArray() : null;
         return new { id, label, state, source, cli_configured = cliConfigured, duplicate_of = duplicateOf, plan_type = overrideState is null ? reading?.PlanType : null,

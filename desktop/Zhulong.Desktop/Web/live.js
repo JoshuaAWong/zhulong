@@ -936,10 +936,10 @@
     const kimi = selectedTool === "kimi";
     const nested = kimi && kimiQuotaPeriods.includes(window.name);
     if (nested) row.dataset.kimiPeriod = window.name;
-    const isKimiMonth = kimi && window.name === "monthTotal";
-    const retained = isKimiMonth && window.retained === true;
+    const retained = kimi && window.retained === true;
+    const monthHistory = kimi && window.name === "monthTotal" && Number.isFinite(window.remaining_percent);
     const resetPassed = reset <= Date.now();
-    const remaining = resetPassed && !retained ? null : window.remaining_percent;
+    const remaining = resetPassed && !monthHistory ? null : window.remaining_percent;
     const knownNames = { limit5h: "5 小时窗口", limit7d: selectedTool === "kimi" ? "周额度（7 天窗口）" : "7 天窗口",
       monthTotal: selectedTool === "kimi" ? "月度总额度" : "本月总额度", monthCode: selectedTool === "kimi" ? "月度代码额度" : "本月代码额度" };
     const duration = knownNames[window.name] || (window.window_minutes === 10080 ? "7 天窗口" : window.window_minutes === 300 ? "5 小时窗口" : window.window_minutes ? number(window.window_minutes, 0) + " 分钟窗口" : window.name || "额度窗口");
@@ -953,7 +953,7 @@
     const label = nested ? usageLabel : duration + " · " + usageLabel;
     const summary = node("strong", label + (retained ? " · 上次剩余 " : " · 剩余 ") + quotaPercent(remaining));
     const prefix = nested ? "" : duration + " · ";
-    const expiredSummary = retained ? prefix + "上次剩余 " + quotaPercent(remaining) + " · 当前额度待更新"
+    const expiredSummary = monthHistory ? prefix + "上次剩余 " + quotaPercent(remaining) + " · 当前额度待更新"
       : (kimi ? prefix + "已到重置时间" : label) + " · 剩余未知";
     const ink = quotaInk(resetPassed ? null : remaining, key);
     if (nested) {
@@ -988,7 +988,7 @@
     row.append(clock);
     const timeBar = kimi && Number.isFinite(reset) ? appendKimiTimeBar(row, window, monthly, duration) : null;
     quotaRows.push({ target: clock, reset, summary, ink, timeBar,
-      periodState: retained ? null : periodState, expiredSummary });
+      periodState: retained && monthHistory ? null : periodState, expiredSummary });
     group.append(row);
     return row;
   }
