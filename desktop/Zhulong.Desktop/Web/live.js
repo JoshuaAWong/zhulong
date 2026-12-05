@@ -43,6 +43,8 @@
   let token = null, sequence = 0, refreshTimer = null, quotaTimer = null;
   let latest = null, liveReadout = null, usage = null, lastUsageRead = 0, refreshing = false, usageBusy = false;
   let usagePushVersion = 0;
+  let kimiRefreshProgress = "";
+  let deferredUsageText = null;
   let health = null, eventHours = 24, actionBusy = false;
   let quotaRows = [], chartCleanup = null;
   function clearChartHover() { chartCleanup?.(); chartCleanup = null; }
@@ -60,14 +62,18 @@
     if (!bridge || !token) return Promise.reject(new Error("桌面数据桥尚未就绪"));
     const id = ++sequence;
     return new Promise((resolve, reject) => {
-      const timer = api === "action" ? null : setTimeout(() => { pending.delete(id); reject(new Error("读取超时")); }, 20000);
-      pending.set(id, { resolve, reject, timer });
+      // 网页账号遇到凭据过期会先续期再重读，也可能等候另一笔设置查询。
+      const timeoutMs = api === "refresh-kimi-account" ? 90000 : 20000;
+      const timer = api === "action" ? null : setTimeout(() => { pending.delete(id); reject(new Error("读取超时")); }, timeoutMs);
+      pending.set(id, { api, resolve, reject, timer });
       bridge.postMessage({ kind: "query", id, token, api, ...parameters });
     });
   }
-  function cancelPending() {
-    pending.forEach(item => { clearTimeout(item.timer); item.reject(new Error("页面已暂停")); });
-    pending.clear();
+  function cancelPending(keepKimiRefresh = false) {
+    for (const [id, item] of pending) {
+      if (keepKimiRefresh && item.api === "refresh-kimi-account") continue;
+      clearTimeout(item.timer); item.reject(new Error("页面已暂停")); pending.delete(id);
+    }
   }
   const quotaSection = node("section", undefined, "panel live-quota");
   const toolNames = { codex: "Codex", kimi: "Kimi Code", zcode: "GLM（ZCode）", deepseek: "DeepSeek" };
@@ -769,7 +775,7 @@
       if (!Number.isFinite(remaining)) { item.target.textContent = "重置时间未知"; return; }
       if (!remaining) {
         item.target.textContent = "已到记录的重置时间 · 待新快照确认";
-        item.summary.textContent = item.label + " · 剩余未知";
+        item.summary.textContent = (item.expiredLabel || item.label) + " · 剩余未知";
         setQuotaInkLevel(item.ink, null);
         return;
       }
@@ -871,10 +877,17 @@
     const used = window.used_percent;
     const reset = Date.parse(window.resets_at);
     const remaining = reset <= Date.now() ? null : window.remaining_percent;
-    const knownNames = { limit5h: "5 小时窗口", limit7d: "7 天窗口", monthTotal: "本月总额度", monthCode: "本月代码额度" };
+    const knownNames = { limit5h: "5 小时窗口", limit7d: selectedTool === "kimi" ? "周额度（7 天窗口）" : "7 天窗口",
+      monthTotal: selectedTool === "kimi" ? "月度总额度" : "本月总额度", monthCode: selectedTool === "kimi" ? "月度代码额度" : "本月代码额度" };
     const duration = knownNames[window.name] || (window.window_minutes === 10080 ? "7 天窗口" : window.window_minutes === 300 ? "5 小时窗口" : window.window_minutes ? number(window.window_minutes, 0) + " 分钟窗口" : window.name || "额度窗口");
-    const label = duration + " · 已用 " + percentText(used);
-    const summary = node("strong", label + " · 剩余 " + percentText(remaining));
+    function quotaPercent(value) {
+      if (selectedTool !== "kimi" || !Number.isFinite(value)) return percentText(value);
+      if (value > 0 && value < 0.01) return "<0.01%";
+      if (value > 99.99 && value < 100) return ">99.99%";
+      return number(value, 2) + "%";
+    }
+    const label = duration + (selectedTool === "kimi" && window.status === "stale" ? " · 上次已用 " : " · 已用 ") + quotaPercent(used);
+    const summary = node("strong", label + " · 剩余 " + quotaPercent(remaining));
     const ink = quotaInk(remaining, key);
     row.append(summary, ink);
     if (Number.isFinite(window.used_units) || Number.isFinite(window.total_units)) {
@@ -884,8 +897,12 @@
       amount.append("已用 ", showUnits("used_units"), " / 总额 ", showUnits("total_units"), unit);
       row.append(amount);
     }
-    row.append(node("p", "重置时间 " + date(window.resets_at)), clock);
-    quotaRows.push({ target: clock, reset: window.resets_at, label, summary, ink });
+    const monthly = window.name === "monthTotal" || window.name === "monthCode";
+    const resetLabel = selectedTool === "kimi" && monthly && !Number.isFinite(reset)
+      ? "月度刷新时间未返回，可在 Kimi 的「设置 → 订阅」查看。" : "重置时间 " + date(window.resets_at);
+    row.append(node("p", resetLabel), clock);
+    quotaRows.push({ target: clock, reset: window.resets_at, label, summary, ink,
+      expiredLabel: selectedTool === "kimi" ? duration + " · 已到重置时间" : null });
     group.append(row);
   }
   function renderQuota(account, snapshots) {
@@ -986,9 +1003,19 @@
     const quotaHeading = node("div", undefined, "live-quota-heading");
     quotaHeading.append(node("h2", walletOnly ? "钱包余额" : label + " 账户额度"));
     if (nativeBridge && !cardOnly) {
+      const actions = node("div");
+      if (isKimi && accounts.length) {
+        const targets = accounts.filter(account => account.id && (!hasKimiBindings || account.source === "kimi_web_oauth"));
+        const update = node("button", "更新全部额度", "text-button");
+        update.dataset.providerRefresh = "true";
+        update.disabled = usageBusy;
+        update.addEventListener("click", () => refreshKimiAccounts(targets));
+        actions.append(update);
+      }
       const manage = node("button", "管理账户", "text-button");
       manage.addEventListener("click", () => request("show-ai-settings", { metric: selectedTool }).catch(error => { usageStatus.textContent = error.message; }));
-      quotaHeading.append(manage);
+      actions.append(manage);
+      quotaHeading.append(actions);
     }
     quotaSection.replaceChildren(quotaHeading);
     const cards = node("div", undefined, "provider-account-grid");
@@ -1005,7 +1032,7 @@
         button.dataset.providerRefresh = "true";
         button.disabled = usageBusy;
         button.setAttribute("aria-label", "更新 " + (account.label || "账户") + " 的" + actionLabel);
-        button.addEventListener("click", () => readUsage("refresh-provider-account", { metric: account.id }));
+        button.addEventListener("click", () => isKimi ? refreshKimiAccounts([account]) : readUsage("refresh-provider-account", { metric: account.id }));
         head.append(button);
       }
       const windows = Array.isArray(account.windows) ? account.windows : [];
@@ -1028,7 +1055,17 @@
       if (count.dataset.tokenCount !== undefined) accountTotal.append(" Token");
       card.append(accountTotal);
       windows.forEach((window, index) => quotaWindow(card, window, JSON.stringify([selectedTool, account.id, window.name || index])));
-      if (!windows.length) card.append(node("p", "剩余额度和重置时间未知。", "fine-print"));
+      if (isKimi && account.state === "not_checked") {
+        const hint = nativeBridge && !cardOnly ? "点击「更新额度」" : "在烛龙主窗口的 Kimi Code 账本更新额度，";
+        card.append(node("p", hint + "可查询此来源的月度、周和 5 小时额度。", "fine-print"));
+      } else if (isKimi && windows.length) {
+        const names = new Set(windows.map(window => window.name));
+        if (!names.has("monthTotal") && !names.has("monthCode")) card.append(node("p", "月度额度和刷新时间未返回，可在 Kimi 的「设置 → 订阅」查看。", "fine-print"));
+        const missing = [["limit7d", "周"], ["limit5h", "5 小时"]].filter(([name]) => !names.has(name));
+        if (missing.length) card.append(node("p", "此来源未返回" + missing.map(([, caption]) => caption).join("、") + "额度和重置时间。", "fine-print"));
+      } else if (!windows.length && account.state !== "duplicate_account") {
+        card.append(node("p", "剩余额度和重置时间未知。", "fine-print"));
+      }
       if (isKimi && account.id === "kimi-secondary") card.append(KimiCard.daily(account.local_report, "独立 CLI 目录", account.id, formatTokens));
       if (account.local_report && !cardOnly) {
         const detail = node("details", undefined, "provider-local-sessions");
@@ -1056,10 +1093,49 @@
     }
     usageStatus.textContent = walletOnly ? "" : providerState(provider?.state, Boolean(report));
     if (report?.generated_at) usageStatus.textContent += " · 本机汇总于 " + date(report.generated_at);
+    if (isKimi && kimiRefreshProgress) usageStatus.textContent = kimiRefreshProgress;
     countdown();
+  }
+  async function refreshKimiAccounts(accounts) {
+    if (usageBusy || !accounts.length) return;
+    const version = usagePushVersion;
+    let updated = 0;
+    const failed = [];
+    setUsageBusy(true);
+    try {
+      for (const [index, account] of accounts.entries()) {
+        if (usagePushVersion !== version) return;
+        kimiRefreshProgress = "正在更新 " + (index + 1) + "/" + accounts.length + " · " + account.label;
+        if (selectedTool === "kimi" && !document.hidden) usageStatus.textContent = kimiRefreshProgress;
+        let value;
+        try { value = await request("refresh-kimi-account", { metric: account.id }); }
+        catch { failed.push(account.label); continue; }
+        if (usagePushVersion !== version) return;
+        const kimi = value?.provider_reports?.find(provider => provider.tool === "kimi");
+        if (!kimi) { failed.push(account.label); continue; }
+        usage.provider_reports = usage.provider_reports.map(provider => provider.tool === "kimi" ? kimi : provider);
+        if (kimi.accounts.some(row => row.id === account.id && row.state === "ok")) updated++;
+      }
+      if (selectedTool === "kimi" && usagePushVersion === version) {
+        displayUsage(usage, "取得最新额度的账户来源 " + updated + "/" + accounts.length + "。"
+          + (failed.length ? "未收到更新结果：" + failed.join("、") + "。" : ""));
+      }
+    } finally {
+      const interrupted = !document.hidden && usagePushVersion !== version && selectedTool === "kimi" && usageStatus.textContent === kimiRefreshProgress;
+      kimiRefreshProgress = "";
+      setUsageBusy(false);
+      if (interrupted) applyUsage(usage);
+    }
+  }
+  function displayUsage(value, message = "") {
+    if (document.hidden) { usage = value; deferredUsageText = message; return; }
+    deferredUsageText = null;
+    applyUsage(value);
+    if (message) usageStatus.textContent = message;
   }
   function setUsageBusy(value) {
     usageBusy = value;
+    if (document.hidden) return;
     refreshButton.disabled = accountButton.disabled = value;
     all("[data-provider-refresh]").forEach(button => button.disabled = value);
   }
@@ -1131,9 +1207,16 @@
   });
   document.addEventListener("visibilitychange", () => {
     timers();
-    if (document.hidden) { clearChartHover(); cancelPending(); } else { updateReadoutNumbers(); renderChart(); refresh(); }
+    if (document.hidden) {
+      clearChartHover(); cancelPending(true);
+      if (kimiRefreshProgress && selectedTool === "kimi") deferredUsageText = "";
+    } else {
+      if (deferredUsageText !== null) displayUsage(usage, deferredUsageText);
+      setUsageBusy(usageBusy);
+      updateReadoutNumbers(); renderChart(); refresh();
+    }
   });
-  window.addEventListener("pagehide", () => { clearChartHover(); clearInterval(refreshTimer); clearInterval(quotaTimer); cancelPending(); });
+  window.addEventListener("pagehide", () => { usagePushVersion++; clearChartHover(); clearInterval(refreshTimer); clearInterval(quotaTimer); cancelPending(); });
   bridge?.addEventListener("message", event => {
     const message = event.data;
     if (message?.kind === "init") {
@@ -1149,7 +1232,7 @@
     if (nativeBridge && message?.kind === "live-readout") { applyLiveReadout(message.value); return; }
     if (nativeBridge && message?.kind === "usage-updated") {
       usagePushVersion++;
-      applyUsage(message.value);
+      displayUsage(message.value);
       lastUsageRead = Date.now();
       return;
     }

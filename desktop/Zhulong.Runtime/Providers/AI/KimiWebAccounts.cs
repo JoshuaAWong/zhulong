@@ -35,8 +35,9 @@ public static class KimiWebAccounts
             var index = replaceId is null ? -1 : entries.FindIndex(entry => entry.Id == replaceId);
             if (replaceId is not null && index < 0)
                 throw new KimiWebAuthException("not_configured");
-            if (entries.Any(entry => entry.Id != replaceId && entry.Identity == identity.Identity))
-                throw new KimiWebAuthException("duplicate_account");
+            var duplicate = entries.Find(entry => entry.Id != replaceId && entry.Identity == identity.Identity);
+            if (duplicate is not null)
+                throw new KimiWebAuthException("duplicate_account", duplicate.Label);
             if (index >= 0 && entries[index].Identity != identity.Identity)
                 throw new KimiWebAuthException("account_mismatch");
 
@@ -54,6 +55,23 @@ public static class KimiWebAccounts
             SaveBinding(directory, id, entries, credentials.RefreshToken);
             ActiveTokens[(directory, id)] = credentials;
             return updated.View;
+        }
+        finally { Mutation.Release(); }
+    }
+
+    public static async Task RenameAsync(string directory, string id, string label, CancellationToken token)
+    {
+        label = label.Trim();
+        if (label.Length is < 1 or > 32) throw new ArgumentException("请输入 1 至 32 个字符的账号备注。");
+        await Mutation.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            var entries = LoadEntries(directory);
+            var index = Array.FindIndex(entries, entry => entry.Id == id);
+            if (index < 0) throw new KimiWebAuthException("not_configured");
+            if (entries[index].Label == label) return;
+            entries[index] = entries[index] with { Label = label };
+            SaveEntries(directory, entries);
         }
         finally { Mutation.Release(); }
     }
@@ -86,7 +104,7 @@ public static class KimiWebAccounts
     }
 
     internal static Task<(ProviderAccountReading Reading, Guid? Revision)> ReadAsync(string directory, string id,
-        CancellationToken token) => ReadAsync(Client, directory, id, token);
+        CancellationToken token, KimiWebClient? client = null) => ReadAsync(client ?? Client, directory, id, token);
 
     internal static async Task<(ProviderAccountReading Reading, Guid? Revision)> ReadAsync(KimiWebClient client,
         string directory, string id, CancellationToken token)
@@ -133,17 +151,22 @@ public static class KimiWebAccounts
 
     static void SaveBinding(string directory, string id, IReadOnlyList<Entry> entries, string? refreshToken)
     {
-        var path = AccountsPath(directory);
-        var temporary = path + ".tmp";
-        File.WriteAllText(temporary, JsonSerializer.Serialize(entries, Json), Encoding.UTF8);
         var previous = AiAccountProfiles.ReadKey(directory, id, out _);
         AiAccountProfiles.SetKey(directory, id, refreshToken);
-        try { File.Move(temporary, path, true); }
+        try { SaveEntries(directory, entries); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             AiAccountProfiles.SetKey(directory, id, previous);
             throw;
         }
+    }
+
+    static void SaveEntries(string directory, IReadOnlyList<Entry> entries)
+    {
+        var path = AccountsPath(directory);
+        var temporary = path + ".tmp";
+        File.WriteAllText(temporary, JsonSerializer.Serialize(entries, Json), Encoding.UTF8);
+        File.Move(temporary, path, true);
     }
 
     static string AccountsPath(string directory) => Path.Combine(directory, "kimi-web-accounts.json");

@@ -34,6 +34,7 @@ internal sealed class DesktopWindow : Window
     public event Action? ExitRequested;
     public event Action? SettingsRequested;
     public event Action<string?>? AiSettingsRequested;
+    public event Action<object?>? KimiQuotaUpdated;
     public event Action<string>? ThemeChanged;
 
     public DesktopWindow(DataHub hub, string webDirectory, string profileDirectory, string? cardTheme = null)
@@ -43,7 +44,7 @@ internal sealed class DesktopWindow : Window
         this.profileDirectory = profileDirectory;
         usageCard = cardTheme is not null;
         frameTheme = cardTheme ?? "light";
-        Title = usageCard ? "烛龙 · Kimi 用量卡" : "烛龙新版 · 朱印";
+        Title = usageCard ? "烛龙 · Kimi 用量卡" : "烛龙";
         Icon = System.Windows.Media.Imaging.BitmapFrame.Create(new Uri(Path.Combine(AppContext.BaseDirectory, "Assets", "zhulong-next.ico")));
         if (!usageCard) { Width = 1440; Height = 960; MinWidth = 500; MinHeight = 420; }
         WindowStartupLocation = usageCard ? WindowStartupLocation.Manual : WindowStartupLocation.CenterScreen;
@@ -316,7 +317,12 @@ internal sealed class DesktopWindow : Window
                 if(MessageBox.Show(this,decision.Title+"\n"+decision.Text+"\n动作："+decision.SuggestedAction+" · "+(decision.Target??decision.ProcessName)+"\n将重新核对水位、进程身份、路径和频次。是否执行？","烛龙新版 · 确认处置",MessageBoxButton.YesNo,MessageBoxImage.Warning)!=MessageBoxResult.Yes)result=new {status="cancelled"};
                 else result=await hub.ExecuteConfirmedAsync(metric!);
             }
-            else result=await hub.QueryAsync(api,metric,hours);
+            else
+            {
+                var generation = aiUsageGeneration;
+                result = await hub.QueryAsync(api, metric, hours);
+                if (api == "refresh-kimi-account" && generation == aiUsageGeneration) KimiQuotaUpdated?.Invoke(result);
+            }
             Reply(new { id, result });
         }
         catch (OperationCanceledException) { if (!closed && id.HasValue) Reply(new { id, error = "读取已取消" }); }
@@ -328,8 +334,16 @@ internal sealed class DesktopWindow : Window
     {
         if (closed || !pageReady) return;
         var generation = ++aiUsageGeneration;
-        var value = await hub.QueryAsync(accountId is null ? "usage" : "refresh-provider-account", accountId);
+        var api = accountId is null ? "usage" : usageCard ? "refresh-kimi-account" : "refresh-provider-account";
+        var value = await hub.QueryAsync(api, accountId ?? (usageCard ? "kimi-card" : null));
         if (generation == aiUsageGeneration) Reply(new { kind = "usage-updated", value });
+    }
+
+    internal void PublishKimiQuota(object? value)
+    {
+        if (!usageCard || closed || !pageReady) return;
+        aiUsageGeneration++;
+        Reply(new { kind = "usage-updated", value });
     }
 
     void Reply(object message)

@@ -291,6 +291,8 @@ public sealed class RuntimeHost : IDisposable
             case "events":return await Task.Run(()=>new {events=store.Events(hours)},stopped.Token);
             case "usage" when metric == "overview":return await usage.OverviewAsync(stopped.Token);
             case "usage" when metric == "kimi-card":
+            case "refresh-kimi-account" when metric is "kimi-primary" or "kimi-secondary" || KimiWebAccounts.IsAccountId(metric):
+                if (api == "refresh-kimi-account") await additionalUsage.RefreshAccountAsync(metric!, stopped.Token);
                 var card = new JsonObject { ["provider_reports"] = JsonSerializer.SerializeToNode(additionalUsage.Report(kimiOnly: true)) };
                 PreserveTokenPrecision(card);
                 return JsonSerializer.SerializeToElement(card);

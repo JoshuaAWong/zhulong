@@ -350,15 +350,31 @@ internal sealed class AiAccountSettingsWindow : Window
             if (current.Count == 0) accounts.Children.Add(Note("尚未绑定网页账号。"));
             foreach (var account in current)
             {
-                var accountTitle = Note($"{account.Label} · {(account.Domestic ? "国内" : "国际")}");
-                accountTitle.FontWeight = FontWeights.SemiBold;
                 var row = new DockPanel();
                 var remove = Button("删除绑定");
                 System.Windows.Automation.AutomationProperties.SetName(remove, $"删除绑定 {account.Label}");
                 DockPanel.SetDock(remove, Dock.Right);
                 row.Children.Add(remove);
-                row.Children.Add(accountTitle);
+                var save = Button("保存备注");
+                save.IsEnabled = false;
+                System.Windows.Automation.AutomationProperties.SetName(save, $"保存备注 {account.Label}");
+                DockPanel.SetDock(save, Dock.Right);
+                row.Children.Add(save);
+                var area = Note(account.Domestic ? "国内" : "国际");
+                area.Margin = new Thickness(0, 5, 8, 0);
+                row.Children.Add(area);
+                var alias = new TextBox { Text = account.Label, MaxLength = 32, Margin = new Thickness(0, 0, 8, 8),
+                    VerticalContentAlignment = VerticalAlignment.Center };
+                System.Windows.Automation.AutomationProperties.SetName(alias, $"账号备注 {account.Label}");
+                row.Children.Add(alias);
                 accounts.Children.Add(row);
+                alias.TextChanged += (_, _) => save.IsEnabled = alias.Text.Trim() is { Length: > 0 } name && name != account.Label;
+                save.Click += async (_, _) => await RunAsync(async token =>
+                {
+                    var name = alias.Text.Trim();
+                    await KimiWebAccounts.RenameAsync(directory, account.Id, name, token);
+                    return (null, $"已保存账号备注「{name}」。");
+                });
                 remove.Click += async (_, _) =>
                 {
                     if (MessageBox.Show(this, $"删除烛龙中的「{account.Label}」绑定？", "删除 Kimi 绑定",

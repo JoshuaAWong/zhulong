@@ -39,11 +39,11 @@ internal sealed record KimiWebIdentity(string Identity, string? PlanType);
 
 public sealed class KimiWebAuthException : Exception
 {
-    internal KimiWebAuthException(string state) : base(state switch
+    internal KimiWebAuthException(string state, string? boundLabel = null) : base(state switch
     {
         "auth_expired" => "Kimi 账户授权已失效，请重新绑定。",
         "not_configured" => "此账号已移除，请重新添加。",
-        "duplicate_account" => "这个 Kimi 账号已绑定，请在浏览器切换账号后重试。",
+        "duplicate_account" => $"这个 Kimi 账号已绑定为「{boundLabel}」。要添加另一个账号，请在浏览器切换账号后重试。",
         "account_mismatch" => "这次授权的是另一个 Kimi 账号。请重新授权此账号，或使用「绑定 Kimi 账号」。",
         "authorization_expired" => "Kimi 授权码已过期，请重新发起授权。",
         "authorization_denied" => "Kimi 授权未获同意。",

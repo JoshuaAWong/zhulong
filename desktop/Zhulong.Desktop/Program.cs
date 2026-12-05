@@ -324,6 +324,7 @@ internal static class Program
             window.ExitRequested += async()=>await QuitAsync();
             window.SettingsRequested += async()=>await NativeAsync(()=>{OpenSettings();return Task.CompletedTask;});
             window.AiSettingsRequested += OpenAiSettings;
+            window.KimiQuotaUpdated += value => usageCard?.PublishKimiQuota(value);
             window.ThemeChanged += theme => { desktopTheme = theme; usageCard?.SetCardTheme(theme); };
             window.Closed += (_, _) => window = null;
             window.Show();
@@ -445,8 +446,12 @@ internal static class Program
         if (aiSettingsWindow is null)
         {
             aiSettingsWindow = new AiAccountSettingsWindow(directory);
-            aiSettingsWindow.AccountsChanged += async id =>
-                await NativeAsync(() => window?.RefreshAiAccountsAsync(id) ?? Task.CompletedTask);
+            aiSettingsWindow.AccountsChanged += async id => await NativeAsync(async () =>
+            {
+                var main = window;
+                if (main is not null) await main.RefreshAiAccountsAsync(id);
+                if (usageCard is { } card) await card.RefreshAiAccountsAsync(main is null ? id : null);
+            });
             aiSettingsWindow.Closed += (_, _) => aiSettingsWindow = null;
             aiSettingsWindow.SelectProvider(provider);
             aiSettingsWindow.Show();

@@ -12,7 +12,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parent.parent
 PROJECT = ROOT / "desktop" / "Zhulong.Desktop"
 WEB_SOURCE = PROJECT / "Web"
-VERSION = "0.3.20"
+VERSION = "0.3.21"
 
 
 def main():
@@ -47,7 +47,6 @@ def main():
     for name in ("live.js", "live.css", "portal.js"):
         shutil.copy2(PROJECT / "Web" / name, web / name)
     html = html.replace("</head>", '<link rel="stylesheet" href="live.css"><script src="portal.js" defer></script><script src="live.js" defer></script></head>')
-    html = html.replace("<title>烛龙 · 墨气与太极</title>", "<title>烛龙新版 · 朱印</title>")
     (web / "index.html").write_text(html, encoding="utf-8", newline="\n")
     shutil.copy2(ROOT / "desktop/Zhulong.Runtime/Providers/AI/THIRD_PARTY_NOTICES.md", output / "THIRD_PARTY_NOTICES.md")
     shutil.copy2(ROOT / "LICENSE", output / "LICENSE")

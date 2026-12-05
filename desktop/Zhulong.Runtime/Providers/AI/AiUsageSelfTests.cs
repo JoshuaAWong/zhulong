@@ -11,30 +11,85 @@ public static class AiUsageSelfTests
 {
     public static int Run(string directory) => RunAsync(directory).GetAwaiter().GetResult();
 
-    static async Task<int> TestAccountIsolationAsync(string directory)
+    static async Task TestAccountIsolationAsync(string directory, Action<bool, string> check)
     {
         var primary = Path.Combine(directory, "kimi-primary");
         var secondary = AiAccountProfiles.SecondaryKimiHome(directory);
         Directory.CreateDirectory(primary); Directory.CreateDirectory(secondary);
-        var secondIdentity = "fixture-b";
-        var reset = DateTimeOffset.UtcNow.AddHours(2);
-        await using var source = new AdditionalAiUsage(directory, primary, Path.Combine(directory, "missing-zcode.db"), (home, _) =>
-            Task.FromResult(new ProviderAccountReading("ok", home == primary ? "fixture-a" : secondIdentity, null,
-                [new("limit5h", home == primary ? 11 : 47, reset)])));
-        await source.RefreshAccountAsync("kimi-primary", CancellationToken.None);
-        await source.RefreshAccountAsync("kimi-secondary", CancellationToken.None);
-        var rows = JsonSerializer.SerializeToElement(source.Report())[0].GetProperty("accounts");
-        if (rows[0].GetProperty("windows")[0].GetProperty("remaining_percent").GetDouble() != 89 ||
-            rows[1].GetProperty("windows")[0].GetProperty("remaining_percent").GetDouble() != 53)
-            throw new InvalidOperationException("两个 Kimi 目录的额度不得串号。");
-        if (rows.GetRawText().Contains("fixture-a", StringComparison.Ordinal) || rows.GetRawText().Contains("fixture-b", StringComparison.Ordinal))
-            throw new InvalidOperationException("账号身份不得发送至面板。");
+        var now = DateTimeOffset.UtcNow;
+        var primaryRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = new List<string>();
+        var token = CancellationToken.None;
+        string? secondIdentity = "fixture-b";
+        var secondState = "ok";
+        await using var source = new AdditionalAiUsage(directory, primary, Path.Combine(directory, "missing-zcode.db"), async (home, cancellation) =>
+        {
+            calls.Add(home);
+            var first = home == primary;
+            if (first) await primaryRelease.Task.WaitAsync(cancellation);
+            var id = first ? "fixture-a" : secondIdentity;
+            var profile = JsonSerializer.SerializeToElement(new { userInfo = new { userId = id } });
+            var reset = first ? now : now.AddHours(1);
+            var usage = JsonSerializer.SerializeToElement(new { kind = first || secondState == "ok" ? "ok" : "error", quota = new { usages = new
+            {
+                limit5h = new { usedRatio = first ? .125 : .375, resetAt = reset.AddHours(2) },
+                limit7d = new { usedRatio = .25, resetAt = reset.AddDays(3) },
+                monthTotal = new { resetAt = reset.AddDays(18) },
+                monthCode = new { usedRatio = 0, resetAt = reset.AddDays(-1) }
+            } } });
+            return KimiAccountClient.ParseReading(profile, usage, null);
+        });
+        JsonElement Rows() => JsonSerializer.SerializeToElement(source.Report(kimiOnly: true))[0].GetProperty("accounts");
+        var a = source.RefreshAccountAsync("kimi-primary", token);
+        var b = source.RefreshAccountAsync("kimi-secondary", token);
+        var repeat = source.RefreshAccountAsync("kimi-secondary", token);
+        var pending = Rows();
+        var repeatWaited = !repeat.IsCompleted;
+        primaryRelease.SetResult();
+        await Task.WhenAll(a, b, repeat);
+        var rows = Rows();
+        check(pending[0].GetProperty("refreshing").GetBoolean() && pending[1].GetProperty("refreshing").GetBoolean() &&
+            repeatWaited && calls.SequenceEqual([primary, secondary]), "两张 Kimi 卡同时刷新时都须完成，重复点击同卡只查询一次并等待读取结果");
+        for (var i = 0; i < 2; i++)
+        {
+            var windows = rows[i].GetProperty("windows").EnumerateArray().ToDictionary(w => w.GetProperty("name").GetString()!);
+            var reset = now.AddHours(i);
+            check(windows.Count == 4 && windows["limit5h"].GetProperty("remaining_percent").GetDouble() == (i == 0 ? 87.5 : 62.5) &&
+                windows["limit5h"].GetProperty("resets_at").GetDateTimeOffset() == reset.AddHours(2) &&
+                windows["limit7d"].GetProperty("resets_at").GetDateTimeOffset() == reset.AddDays(3) &&
+                windows["monthTotal"].GetProperty("resets_at").GetDateTimeOffset() == reset.AddDays(18) &&
+                windows["monthCode"].GetProperty("resets_at").GetDateTimeOffset() == reset.AddDays(-1),
+                "五小时、周和两类月额度必须分别保留各账号的实际重置时间");
+            check(windows["monthTotal"].GetProperty("remaining_percent").ValueKind == JsonValueKind.Null &&
+                windows["monthCode"].GetProperty("status").GetString() == "awaiting_refresh" &&
+                windows["monthCode"].GetProperty("remaining_percent").ValueKind == JsonValueKind.Null,
+                "缺少数值或已到重置时间不能推算剩余额度");
+        }
+        check(!rows.GetRawText().Contains("fixture-a") && !rows.GetRawText().Contains("fixture-b"), "账号身份不得发送至面板");
+        secondState = "error";
+        await source.RefreshAccountAsync("kimi-secondary", token);
+        var stale = Rows()[1];
+        check(stale.GetProperty("state").GetString() == "stale" && stale.GetProperty("fetched_at").GetDateTimeOffset() == rows[1].GetProperty("fetched_at").GetDateTimeOffset() &&
+            stale.GetProperty("windows")[0].GetProperty("remaining_percent").ValueKind == JsonValueKind.Null, "同一账号临时失败保留上次成功时间，旧额度标为过期");
+        secondIdentity = null;
+        await source.RefreshAccountAsync("kimi-secondary", token);
+        check(Rows()[1].GetProperty("windows").GetArrayLength() == 0, "重新读取未确认身份时不得沿用旧 Kimi 额度");
         secondIdentity = "fixture-a";
-        await source.RefreshAccountAsync("kimi-secondary", CancellationToken.None);
-        rows = JsonSerializer.SerializeToElement(source.Report())[0].GetProperty("accounts");
-        if (rows[1].GetProperty("state").GetString() != "duplicate_account" || rows[1].GetProperty("windows").ValueKind != JsonValueKind.Null)
-            throw new InvalidOperationException("重复登录必须提示且不得重复展示额度。");
-        return 3;
+        secondState = "ok";
+        await source.RefreshAccountAsync("kimi-secondary", token);
+        check(Rows()[1].GetProperty("state").GetString() == "duplicate_account" && Rows()[1].GetProperty("windows").ValueKind == JsonValueKind.Null,
+            "重复登录必须提示且不得重复展示额度");
+        var stopping = new AdditionalAiUsage(directory, primary, readKimi: async (_, cancellation) =>
+        {
+            await Task.Delay(Timeout.Infinite, cancellation);
+            return new("unavailable", null, null, []);
+        });
+        var inFlight = stopping.RefreshAccountAsync("kimi-primary", token);
+        var queued = stopping.RefreshAccountAsync("kimi-secondary", token);
+        var joined = stopping.RefreshAccountAsync("kimi-secondary", token);
+        await stopping.DisposeAsync();
+        try { await Task.WhenAll(inFlight, queued, joined); } catch (OperationCanceledException) { }
+        check(inFlight.IsCanceled && queued.IsCanceled && joined.IsCanceled, "退出须取消在途、排队和等待同一结果的账号查询");
     }
 
     public static async Task<int> RunAsync(string directory)
@@ -202,7 +257,7 @@ public static class AiUsageSelfTests
         await CheckAccountAsync(test, home, now, Check);
         assertions += await ZCodeSelfTests.RunAsync(directory);
         assertions += KimiUsageSelfTests.Run(Path.Combine(directory, "kimi-usage"));
-        assertions += await TestAccountIsolationAsync(Path.Combine(directory, "profile-isolation"));
+        await TestAccountIsolationAsync(Path.Combine(directory, "profile-isolation"), Check);
         await CheckKimiWebAccountsAsync(test, Check);
         CheckGlmProfile(test, Check);
         await CheckDeepSeekWalletAsync(test, Check);
@@ -243,13 +298,19 @@ public static class AiUsageSelfTests
         }
         try
         {
-            var first = await Bind(true, "国内额度", "first", "fixture-kimi-user-first");
+            var first = await Bind(true, "初始备注", "first", "fixture-kimi-user-first");
             var second = await Bind(false, "国际额度", "second", "fixture-kimi-user-second");
             check(first.Id != second.Id && KimiWebAccounts.Load(data).SequenceEqual([first, second]),
                 "两个 Kimi 网页授权须带独立本地账号和备注");
+            var original = KimiWebAccounts.LoadEntries(data)[0];
+            await KimiWebAccounts.RenameAsync(data, first.Id, "  国际额度  ", token);
+            first = first with { Label = second.Label };
+            check(KimiWebAccounts.LoadEntries(data)[0] == (original with { Label = second.Label }) &&
+                KimiWebAccounts.Load(data).SequenceEqual([first, second]) && AiAccountProfiles.ReadKey(data, first.Id, out _) == "refresh-first",
+                "备注可以同名；修改备注后原有绑定、授权版本和凭据必须保留");
             var blocked = false;
             try { await Bind(true, "重复", "duplicate", "fixture-kimi-user-first"); }
-            catch (KimiWebAuthException error) when (error.State == "duplicate_account") { blocked = true; }
+            catch (KimiWebAuthException error) when (error.State == "duplicate_account") { blocked = error.Message.Contains(first.Label); }
             check(blocked && KimiWebAccounts.Load(data).SequenceEqual([first, second]),
                 "同一 Kimi 用户即使换发凭据也不得重复绑定");
             var mismatch = false;
@@ -266,17 +327,24 @@ public static class AiUsageSelfTests
             }, form: "refresh_token=refresh-first");
             handler.Reply(HttpMethod.Get, domesticQuota, new
             {
-                usages = new { limit_5h = new { used_ratio = "0.125", reset_time = reset.ToString("O") } }
+                usages = new {
+                    limit_5h = new { used_ratio = "0.125", reset_time = reset.ToString("O") },
+                    limit_month_total = new { used_ratio = 0.5, reset_time = reset.AddDays(10) },
+                    limit_month_code = new { reset_time = reset.AddDays(11) }
+                }
             }, bearer: "access-next");
             handler.Reply(HttpMethod.Get, "https://api.kimi.ai/coding/v1/usages", new
             {
-                usages = new { limit_7d = new { used_ratio = .47 } }
+                usages = new { limit_7d = new { used_ratio = .47, reset_time = reset.AddDays(2) } }
             }, bearer: "access-second");
             var a = await KimiWebAccounts.ReadAsync(client, data, first.Id, token);
             var b = await KimiWebAccounts.ReadAsync(client, data, second.Id, token);
-            check(a.Reading.State == "ok" && a.Reading.Windows.Single() is { Name: "limit5h", UsedPercent: 12.5 } window &&
-                window.ResetsAt == reset && b.Reading.State == "ok" &&
-                b.Reading.Windows.Single() is { Name: "limit7d", UsedPercent: 47 } && handler.Remaining == 0,
+            check(a.Reading.State == "ok" && a.Reading.Windows.Count == 3 &&
+                a.Reading.Windows.Single(w => w.Name == "limit5h") is { UsedPercent: 12.5 } window && window.ResetsAt == reset &&
+                a.Reading.Windows.Single(w => w.Name == "monthTotal") is { UsedPercent: 50 } month && month.ResetsAt == reset.AddDays(10) &&
+                a.Reading.Windows.Single(w => w.Name == "monthCode") is { UsedPercent: null } code && code.ResetsAt == reset.AddDays(11) &&
+                b.Reading.State == "ok" && b.Reading.Windows.Single() is { Name: "limit7d", UsedPercent: 47 } week &&
+                week.ResetsAt == reset.AddDays(2) && handler.Remaining == 0,
                 "Kimi 两账号必须分别查询额度，缓存令牌失效后须用该账号的新令牌重试");
             check(AiAccountProfiles.ReadKey(data, first.Id, out _) == "refresh-rotated" &&
                 AiAccountProfiles.ReadKey(data, second.Id, out _) == "refresh-second",
@@ -285,13 +353,27 @@ public static class AiUsageSelfTests
             check(!metadata.Contains("refresh-", StringComparison.Ordinal) && !metadata.Contains("access-", StringComparison.Ordinal) &&
                 !metadata.Contains("fixture-kimi-user", StringComparison.Ordinal), "账号元数据不得保存明文身份或令牌");
 
-            await using var source = new AdditionalAiUsage(data, Path.Combine(data, "missing-kimi"), Path.Combine(data, "missing-zcode"));
+            await using var source = new AdditionalAiUsage(data, Path.Combine(data, "missing-kimi"), Path.Combine(data, "missing-zcode"), kimiWebClient: client);
             var panel = JsonSerializer.SerializeToElement(source.Report())[0].GetProperty("accounts");
             check(panel.EnumerateArray().Any(row => row.GetProperty("id").GetString() == first.Id &&
                 row.GetProperty("label").GetString() == first.Label && row.GetProperty("source").GetString() == "kimi_web_oauth") &&
                 !panel.GetRawText().Contains(a.Reading.Identity!, StringComparison.Ordinal) &&
                 !panel.GetRawText().Contains("refresh-", StringComparison.Ordinal) &&
                 !panel.GetRawText().Contains("access-", StringComparison.Ordinal), "面板须显示授权账号但不下发其身份或令牌");
+            JsonElement BoundAccount() => JsonSerializer.SerializeToElement(source.Report(kimiOnly: true))[0].GetProperty("accounts")
+                .EnumerateArray().Single(row => row.GetProperty("id").GetString() == first.Id);
+            handler.Reply(HttpMethod.Get, domesticQuota, new { usages = new { limit_month_total = new { used_ratio = .5, reset_time = reset } } }, bearer: "access-next");
+            await source.RefreshAccountAsync(first.Id, token);
+            var fetched = BoundAccount().GetProperty("fetched_at").GetDateTimeOffset();
+            handler.Reply(HttpMethod.Get, domesticQuota, new { }, bearer: "access-next", status: HttpStatusCode.ServiceUnavailable);
+            await source.RefreshAccountAsync(first.Id, token);
+            var old = BoundAccount();
+            check(old.GetProperty("state").GetString() == "stale" && old.GetProperty("fetched_at").GetDateTimeOffset() == fetched &&
+                old.GetProperty("windows")[0].GetProperty("resets_at").GetDateTimeOffset() == reset, "网页账号暂不可用时应保留原绑定最后成功的周期时间");
+            await Bind(true, first.Label, "rebound", "fixture-kimi-user-first", first.Id);
+            handler.Reply(HttpMethod.Get, domesticQuota, new { }, bearer: "access-rebound", status: HttpStatusCode.ServiceUnavailable);
+            await source.RefreshAccountAsync(first.Id, token);
+            check(BoundAccount().GetProperty("windows").GetArrayLength() == 0, "重新绑定后的失败不能沿用旧授权的快照");
             await KimiWebAccounts.RemoveAsync(data, first.Id, token);
             check(KimiWebAccounts.Load(data).SequenceEqual([second]) && AiAccountProfiles.ReadKey(data, first.Id, out _) is null,
                 "移除账号须同步删除其凭据");

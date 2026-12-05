@@ -9,20 +9,22 @@ internal sealed class AdditionalAiUsage : IAsyncDisposable
     readonly string directory, primaryHome, secondaryHome;
     readonly LocalUsage kimi, secondKimi, glm;
     readonly Func<string, CancellationToken, Task<ProviderAccountReading>> readKimi, readDeepSeek;
+    readonly KimiWebClient? kimiWebClient;
     readonly Dictionary<string, AccountSnapshot> accounts = new(StringComparer.Ordinal);
     readonly SemaphoreSlim localGate = new(1), accountGate = new(1);
     readonly CancellationTokenSource stopping = new();
     readonly object gate = new();
-    string? refreshingAccount;
+    readonly Dictionary<string, TaskCompletionSource> refreshingAccounts = new(StringComparer.Ordinal);
     readonly bool sharedKimiHome;
 
     internal AdditionalAiUsage(string directory, string? kimiHome = null, string? zcodePath = null,
         Func<string, CancellationToken, Task<ProviderAccountReading>>? readKimi = null,
-        Func<string, CancellationToken, Task<ProviderAccountReading>>? readDeepSeek = null)
+        Func<string, CancellationToken, Task<ProviderAccountReading>>? readDeepSeek = null, KimiWebClient? kimiWebClient = null)
     {
         this.directory = directory;
         this.readKimi = readKimi ?? KimiAccountClient.ReadAsync;
         this.readDeepSeek = readDeepSeek ?? DeepSeekAccountClient.ReadAsync;
+        this.kimiWebClient = kimiWebClient;
         primaryHome = kimiHome ?? AiAccountProfiles.DefaultKimiHome;
         secondaryHome = AiAccountProfiles.SecondaryKimiHome(directory);
         sharedKimiHome = string.Equals(Path.GetFullPath(primaryHome).TrimEnd(Path.DirectorySeparatorChar),
@@ -65,10 +67,23 @@ internal sealed class AdditionalAiUsage : IAsyncDisposable
         if (id is not (Primary or Secondary or Glm or DeepSeek) && !webKimi) throw new ArgumentException("未知的 AI 账户。");
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(stopping.Token, cancellationToken);
         var token = linked.Token;
-        if (!await accountGate.WaitAsync(0, token).ConfigureAwait(false)) return;
-        lock (gate) refreshingAccount = id;
+        var kimiAccount = webKimi || id is Primary or Secondary;
+        TaskCompletionSource? pending;
+        lock (gate)
+            if (!refreshingAccounts.TryGetValue(id, out pending))
+                refreshingAccounts.Add(id, new(TaskCreationOptions.RunContinuationsAsynchronously));
+        if (pending is not null)
+        {
+            if (kimiAccount) await pending.Task.WaitAsync(token).ConfigureAwait(false);
+            return;
+        }
+        var entered = false;
         try
         {
+            // 不同 Kimi 账号按次读取；同一账号在途时只发一次查询。
+            var wait = kimiAccount ? Timeout.Infinite : 0;
+            entered = await accountGate.WaitAsync(wait, token).ConfigureAwait(false);
+            if (!entered) return;
             ProviderAccountReading result;
             AiAccountPreferences? preferences = null;
             string? walletKeyVersion = null;
@@ -87,7 +102,7 @@ internal sealed class AdditionalAiUsage : IAsyncDisposable
                         : await ZCodeAccountClient.ReadAsync(key, preferences.GlmDomestic, token).ConfigureAwait(false);
                 }
                 else if (webKimi)
-                    (result, kimiRevision) = await KimiWebAccounts.ReadAsync(directory, id, token).ConfigureAwait(false);
+                    (result, kimiRevision) = await KimiWebAccounts.ReadAsync(directory, id, token, kimiWebClient).ConfigureAwait(false);
                 else if (id == Secondary && sharedKimiHome) result = new("duplicate_profile", null, null, []);
                 else
                 {
@@ -103,17 +118,30 @@ internal sealed class AdditionalAiUsage : IAsyncDisposable
             {
                 var now = DateTimeOffset.UtcNow;
                 var snapshot = new AccountSnapshot(result, now, preferences?.GlmKeyRevision ?? kimiRevision, preferences?.GlmDomestic, walletKeyVersion);
-                if (result.State is ("unavailable" or "timeout") && accounts.TryGetValue(id, out var old) &&
-                    (id == Glm && old.Revision == snapshot.Revision && old.Domestic == snapshot.Domestic && old.Reading.Windows.Count > 0 ||
-                    id == DeepSeek && walletKeyVersion is not null && old.WalletKeyVersion == walletKeyVersion && old.Reading.Wallet is not null))
-                    snapshot = old with { Reading = old.Reading with { State = "stale" } };
+                var temporaryFailure = result.State is "unavailable" or "timeout" || webKimi && result.State == "rate_limited";
+                if (temporaryFailure && accounts.TryGetValue(id, out var old))
+                {
+                    var reusable = id switch
+                    {
+                        Glm => old.Revision == snapshot.Revision && old.Domestic == snapshot.Domestic && old.Reading.Windows.Count > 0,
+                        DeepSeek => walletKeyVersion is not null && old.WalletKeyVersion == walletKeyVersion && old.Reading.Wallet is not null,
+                        _ => result.Identity is not null && result.Identity == old.Reading.Identity && old.Reading.Windows.Count > 0 &&
+                            (!webKimi || kimiRevision is not null && kimiRevision == old.Revision)
+                    };
+                    if (reusable) snapshot = old with { Reading = old.Reading with { State = "stale" } };
+                }
                 accounts[id] = snapshot;
             }
         }
         finally
         {
-            lock (gate) refreshingAccount = null;
-            accountGate.Release();
+            lock (gate)
+            {
+                refreshingAccounts.Remove(id, out var completion);
+                if (token.IsCancellationRequested) completion!.SetCanceled(token);
+                else completion!.SetResult();
+            }
+            if (entered) accountGate.Release();
         }
     }
 
@@ -199,7 +227,7 @@ internal sealed class AdditionalAiUsage : IAsyncDisposable
             is_available = wallet?.IsAvailable,
             balances = wallet?.Balances.Select(balance => new { currency = balance.Currency, total_balance = balance.Total,
                 granted_balance = balance.Granted, topped_up_balance = balance.ToppedUp }).ToArray() ?? [],
-            local_report = localReport, local_state = localState, refreshing = refreshingAccount == id };
+            local_report = localReport, local_state = localState, refreshing = refreshingAccounts.ContainsKey(id) };
     }
 
     static string AccountState(AccountSnapshot? snapshot, DateTimeOffset now, string? overrideState)

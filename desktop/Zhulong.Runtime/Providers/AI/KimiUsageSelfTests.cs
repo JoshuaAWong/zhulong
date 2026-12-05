@@ -15,6 +15,19 @@ internal static class KimiUsageSelfTests
             if (!condition) throw new InvalidOperationException(message);
         }
 
+        var reset = DateTimeOffset.UtcNow.AddHours(3);
+        var quota = JsonSerializer.SerializeToElement(new { kind = "ok", quota = new { usages = new {
+            limit5h = new { usedRatio = 0.125, resetAt = reset },
+            limit7d = new { usedRatio = 0d, resetAt = reset.AddDays(3) },
+            monthTotal = new { usedRatio = 0.75, resetAt = reset.AddDays(13) }
+        } } });
+        var windows = KimiAccountClient.ParseReading(default, quota, "authenticated").Windows;
+        Check(windows.Count == 3 &&
+            windows.Single(w => w.Name == "limit5h") is { UsedPercent: 12.5, WindowMinutes: 300 } shortWindow && shortWindow.ResetsAt == reset &&
+            windows.Single(w => w.Name == "limit7d") is { UsedPercent: 0, WindowMinutes: 10080 } week && week.ResetsAt == reset.AddDays(3) &&
+            windows.Single(w => w.Name == "monthTotal") is { UsedPercent: 75 } month && month.ResetsAt == reset.AddDays(13),
+            "CLI 的五小时、周、月额度应分别保留实际用量与各自的重置时间");
+
         var fixture = Path.GetFullPath(Path.Combine(directory, "kimi-" + Guid.NewGuid().ToString("N")));
         var home = Path.Combine(fixture, "profiles", "default");
         var today = DateTime.Now.Date;
