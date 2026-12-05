@@ -363,7 +363,9 @@ public static class AiUsageSelfTests
             reservedId = flow.AccountId;
             var result = await KimiWebAccounts.BindAsync(client, data, flow, label, replace, token, existingCli);
             check(result.Id == (replace ?? flow.AccountId), "新增绑定应保留授权窗口的账号 ID，重新授权须保留原 ID");
-            return result;
+            check(!string.IsNullOrWhiteSpace(result.VerifiedIdentity) && !JsonSerializer.Serialize(result).Contains(result.VerifiedIdentity) &&
+                KimiWebAccounts.Load(data).All(account => account.VerifiedIdentity is null), "授权身份仅传给本机网页配对步骤，不序列化或从列表下发");
+            return result with { VerifiedIdentity = null };
         }
         try
         {
@@ -436,6 +438,7 @@ public static class AiUsageSelfTests
             check(AiAccountProfiles.ReadKey(data, first.Id, out _) == "refresh-rotated" &&
                 AiAccountProfiles.ReadKey(data, second.Id, out _) == "refresh-second",
                 "续期必须更新相应凭据且不改另一账户");
+            await CheckWebSubscriptionOrderAsync(data, first.Id, a.Reading.Identity!, client, handler, reset, check);
             var metadata = File.ReadAllText(Path.Combine(data, "kimi-web-accounts.json"), Encoding.UTF8);
             check(!metadata.Contains("refresh-", StringComparison.Ordinal) && !metadata.Contains("access-", StringComparison.Ordinal) &&
                 !metadata.Contains("fixture-kimi-user", StringComparison.Ordinal), "账号元数据不得保存明文身份或令牌");
@@ -477,11 +480,48 @@ public static class AiUsageSelfTests
             var old = BoundAccount();
             check(old.GetProperty("state").GetString() == "stale" && old.GetProperty("fetched_at").GetDateTimeOffset() == fetched &&
                 old.GetProperty("windows")[0].GetProperty("resets_at").GetDateTimeOffset() == reset, "网页账号暂不可用时应保留原绑定最后成功的周期时间");
+            var opened = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var pageResult = new TaskCompletionSource<KimiSubscriptionReading>(TaskCreationOptions.RunContinuationsAsynchronously);
+            await using var changing = new AdditionalAiUsage(data, kimiWebClient: client, readSubscription: (_, _, ct) =>
+            {
+                opened.TrySetResult();
+                return pageResult.Task.WaitAsync(ct);
+            });
+            JsonElement ChangingRows() => JsonSerializer.SerializeToElement(changing.Report(kimiOnly: true))[0].GetProperty("accounts");
+            using (var cancel = new CancellationTokenSource())
+            {
+                var cancelled = changing.RefreshAccountAsync(first.Id, cancel.Token);
+                await opened.Task;
+                cancel.Cancel();
+                try { await cancelled; } catch (OperationCanceledException) { }
+                check(cancelled.IsCanceled, "取消页面读取不再回退到额度接口");
+            }
+            opened = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            var obsolete = changing.RefreshAccountAsync(first.Id, token);
+            await opened.Task;
             await Bind(true, first.Label, "rebound", "fixture-kimi-user-first", first.Id);
+            pageResult.SetResult(new("ok", 50, reset));
+            await obsolete;
+            check(ChangingRows().EnumerateArray().Single(row => row.GetProperty("id").GetString() == first.Id).GetProperty("state").GetString() == "not_checked",
+                "旧绑定的在途订阅页不得覆盖重新授权记录或查询新凭据");
+            var allPeriods = new KimiSubscriptionReading("ok", 21, reset, new(32, reset), new(43, reset));
+            pageResult = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            pageResult.SetResult(allPeriods);
+            await changing.RefreshAccountAsync(first.Id, token, onlyIfDue: true);
+            check(ChangingRows().EnumerateArray().Single(row => row.GetProperty("id").GetString() == first.Id).GetProperty("windows").GetArrayLength() == 3,
+                "新绑定首次可见时不能沿用旧绑定的分钟冷却");
             handler.Reply(HttpMethod.Get, domesticQuota, new { }, bearer: "access-rebound", status: HttpStatusCode.ServiceUnavailable);
             await source.RefreshAccountAsync(first.Id, token);
             check(BoundAccount().GetProperty("windows").GetArrayLength() == 0, "重新绑定后的失败不能沿用旧授权的快照");
+            opened = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            pageResult = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            var removed = changing.RefreshAccountAsync(first.Id, token);
+            await opened.Task;
             await KimiWebAccounts.RemoveAsync(data, first.Id, token);
+            pageResult.SetResult(allPeriods);
+            await removed;
+            check(!ChangingRows().EnumerateArray().Any(row => row.GetProperty("id").GetString() == first.Id),
+                "已删除的账号，即使原订阅页最后成功，也不能重新出现在账本");
             check(KimiWebAccounts.Load(data).SequenceEqual([second]) && AiAccountProfiles.ReadKey(data, first.Id, out _) is null,
                 "移除账号须同步删除其凭据");
         }
@@ -490,6 +530,56 @@ public static class AiUsageSelfTests
             foreach (var account in KimiWebAccounts.Load(data))
                 await KimiWebAccounts.RemoveAsync(data, account.Id, token);
         }
+    }
+
+    static async Task CheckWebSubscriptionOrderAsync(string data, string id, string identity, KimiWebClient client,
+        KimiWebHttp handler, DateTimeOffset reset, Action<bool, string> check)
+    {
+        const string quota = "https://api.kimi.com/coding/v1/usages";
+        var calls = 0;
+        var page = new KimiSubscriptionReading("ok", 40, reset.AddDays(8), new(0, reset), new(35, reset.AddDays(2)));
+        await using var service = new AdditionalAiUsage(data, kimiWebClient: client, readSubscription: (source, subject, token) =>
+        {
+            if (source != id || subject != identity) throw new InvalidOperationException("订阅页必须限定到实际绑定身份");
+            calls++;
+            return Task.FromResult(page);
+        });
+        JsonElement Row() => JsonSerializer.SerializeToElement(service.Report(kimiOnly: true))[0].GetProperty("accounts")
+            .EnumerateArray().Single(row => row.GetProperty("id").GetString() == id);
+        async Task<Dictionary<string, JsonElement>> Read(bool due = false)
+        {
+            await service.RefreshAccountAsync(id, CancellationToken.None, due);
+            return Row().GetProperty("windows").EnumerateArray().ToDictionary(w => w.GetProperty("name").GetString()!);
+        }
+        var windows = await Read();
+        await Read(true);
+        check(calls == 1 && windows.Count == 3 && windows.Values.All(w => w.GetProperty("source").GetString() == "kimi_subscription_page") &&
+            windows["limit5h"].GetProperty("remaining_percent").GetDouble() == 100, "完整订阅页只访问一次，随后自动读取不访问任一上游，真实零用量保留");
+        var monthMinute = DateTimeOffset.FromUnixTimeSeconds(reset.AddDays(8).ToUnixTimeSeconds() / 60 * 60);
+        page = new("ok", null, monthMinute, new(0, null), new(99, reset.AddDays(-1)));
+        handler.Reply(HttpMethod.Get, quota, new { usages = new {
+            limit_month_total = new { used_ratio = .25, reset_time = monthMinute.AddSeconds(42) },
+            limit_5h = new { used_ratio = .9, reset_time = reset },
+            limit_7d = new { used_ratio = .75, reset_time = reset.AddDays(2) },
+            limit_month_code = new { used_ratio = .5 }
+        } }, bearer: "access-next");
+        windows = await Read();
+        check(windows.Count == 4 && windows["monthTotal"].GetProperty("used_percent").GetDouble() == 25 &&
+            windows["monthTotal"].GetProperty("source").GetString() == "kimi_subscription_page_and_api" &&
+            windows["limit5h"].GetProperty("used_percent").GetDouble() == 0 && windows["limit5h"].GetProperty("resets_at").GetDateTimeOffset() == reset &&
+            windows["limit7d"].GetProperty("used_percent").GetDouble() == 75 && windows["limit7d"].GetProperty("source").ValueKind == JsonValueKind.Null,
+            "逐字段补齐重置或比例，保留网页真实零、官方月代码窗口，过期的旧周窗口让位于有效新周期");
+        page = new("account_mismatch", 70, reset, new(80, reset), new(90, reset));
+        handler.Reply(HttpMethod.Get, quota, new { usages = new { limit_7d = new { used_ratio = .5 } } }, bearer: "access-next");
+        windows = await Read();
+        check(windows.Count == 1 && windows["limit7d"].GetProperty("used_percent").GetDouble() == 50 &&
+            Row().GetProperty("subscription_state").GetString() == "account_mismatch", "配对页面不可用或身份不符时保留正式接口拥有的窗口");
+        page = new("ok", null, reset.AddDays(8), new(100, reset.AddDays(-1)), null);
+        handler.Reply(HttpMethod.Get, quota, new { }, bearer: "access-next", status: HttpStatusCode.ServiceUnavailable);
+        windows = await Read();
+        check(windows.Count == 2 && windows["monthTotal"].GetProperty("remaining_percent").ValueKind == JsonValueKind.Null &&
+            windows["limit5h"].GetProperty("status").GetString() == "awaiting_refresh" && windows["limit5h"].GetProperty("remaining_percent").ValueKind == JsonValueKind.Null,
+            "接口故障时保留页面实际字段，未给比例或已过期的窗口不能显示为新余额");
     }
 
     // 按协议校验域名、凭据位置和请求顺序，测试不连接外网。

@@ -462,18 +462,27 @@ internal static class Program
             var target = await hub.GetKimiSubscriptionTargetAsync(id);
             if (target is null) throw new InvalidOperationException("请先确认该来源已登录独立的 Kimi 账号，再连接订阅页。");
             var reading = await subscriptions.ConnectAsync(window, id, target.Label, target.Identity, shutdown.Token);
-            if (reading.State == "ok") await UpdateAccountWindowsAsync(id);
+            if (reading.State == "ok") await UpdateAccountWindowsAsync(id, force: true);
             else if (!quitting && reading.State is not ("cancelled" or "not_confirmed"))
-                MessageBox.Show("本次未能读取月度用量，请在官方订阅页确认登录和额度。", "烛龙 · 订阅页");
+                MessageBox.Show("本次未能读取额度，请在官方订阅页确认登录状态和可见的额度窗口。", "烛龙 · 订阅页");
         }
         finally { connectingSubscription = false; }
     }
 
-    static async Task UpdateAccountWindowsAsync(string? id)
+    static async Task UpdateAccountWindowsAsync(string? id, bool force = false)
     {
-        var main = window;
-        if (main is not null) await main.RefreshAiAccountsAsync(id);
-        if (usageCard is { } card) await card.RefreshAiAccountsAsync(main is null ? id : null);
+        if (hub is null) return;
+        if (id is not null)
+        {
+            var value = await hub.QueryAsync(force ? "refresh-kimi-account" : "poll-kimi-account", id);
+            // 可见窗口可能在绑定保存、订阅页确认之前采到未配对的旧状态。
+            if (!force && value is JsonElement report && report.GetProperty("provider_reports")[0].GetProperty("accounts").EnumerateArray()
+                .Any(account => account.GetProperty("id").GetString() == id && account.GetProperty("subscription_state").GetString() == "not_paired"))
+                value = await hub.QueryAsync("refresh-kimi-account", id);
+            usageCard?.PublishKimiQuota(value);
+        }
+        else if (usageCard is { } card) await card.RefreshAiAccountsAsync();
+        if (window is { } main) await main.RefreshAiAccountsAsync();
     }
 
     static void OpenAiSettings() => OpenAiSettings(null);

@@ -143,21 +143,26 @@ internal sealed partial class KimiSubscriptionPages(string dataDirectory)
             window.Show();
             var ct = lifetime.Token;
             var core = await OpenOfficialViewAsync(view, profile, interactive, ct);
-            var loaded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            core.NavigationCompleted += (_, _) => loaded.TrySetResult();
             // 可见窗口允许重新登录；只有亲自核对后才重新启用这个配置。
             if (interactive) RevokeConfirmations(profile);
             core.Navigate(QuotaPage);
             if (!interactive)
             {
-                await loaded.Task.WaitAsync(ct);
+                // 官网额度可在图片等资源加载结束前就绪；从导航开始核验当前页面和稳定读数。
                 KimiSubscriptionReading? previous = null;
+                long? firstData = null;
                 while (true)
                 {
                     ct.ThrowIfCancellationRequested();
                     var reading = await ProbeAsync(core, ct);
-                    // 页面先渲染壳层再异步填数，等可见额度连续两次稳定后再发布。
-                    if (reading.State == "login_required" || reading.State == "ok" && reading == previous) return reading;
+                    if (reading.State == "login_required") return reading;
+                    if (reading.State == "ok")
+                    {
+                        firstData ??= Stopwatch.GetTimestamp();
+                        // 独立分区可能稍后才渲染；只有部分读数时留出短暂补齐时间。
+                        if (reading == previous && (reading.IsComplete(DateTimeOffset.Now) ||
+                            Stopwatch.GetElapsedTime(firstData.Value) >= TimeSpan.FromSeconds(3))) return reading;
+                    }
                     previous = reading;
                     await Task.Delay(850, ct);
                 }
@@ -198,8 +203,28 @@ internal sealed partial class KimiSubscriptionPages(string dataDirectory)
 
     static async Task<KimiSubscriptionReading> ProbeAsync(CoreWebView2 core, CancellationToken token)
     {
-        if (Official(core.Source) && Uri.TryCreate(core.Source, UriKind.Absolute, out var location) &&
-            (location.IdnHost is "auth.kimi.com" or "auth.kimi.ai" || location.Segments.Any(s => s.TrimEnd('/') is "login" or "signin"))) return new("login_required");
+        var source = core.Source;
+        if (Official(source) && Uri.TryCreate(source, UriKind.Absolute, out var location))
+        {
+            if (location.IdnHost is "auth.kimi.com" or "auth.kimi.ai" || location.Segments.Any(s => s.TrimEnd('/') is "login" or "signin"))
+                return new("login_required");
+            if (location.IdnHost == "www.kimi.com" && location.AbsolutePath == "/")
+            {
+                // 官网未登录时也会跳回首页，只返回登录控件和访客提示是否同时可见。
+                const string guestHome = """
+                    (() => {
+                      if (location.origin !== "https://www.kimi.com" || location.pathname !== "/" || !/\bKimi\b/i.test(document.title)) return false;
+                      const visibleText = (selector, text) => [...document.querySelectorAll(selector)].some(e =>
+                        e.textContent?.trim() === text && e.innerText?.trim() === text && e.getClientRects().length &&
+                        e.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}));
+                      return visibleText('button,[role="button"],a[href]', '登录') &&
+                        visibleText('button,[role="button"],span,p,div', '登录以同步历史会话');
+                    })()
+                    """;
+                var guest = await core.ExecuteScriptAsync(guestHome).WaitAsync(token);
+                return new(guest == "true" && core.Source == source ? "login_required" : "unavailable");
+            }
+        }
         if (!SubscriptionUri(core.Source)) return new("unavailable");
         var json = await core.ExecuteScriptAsync(KimiSubscriptionText.Script).WaitAsync(token);
         if (!SubscriptionUri(core.Source)) return new("unavailable");

@@ -74,12 +74,19 @@ internal sealed class AdditionalAiUsage : IAsyncDisposable
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(stopping.Token, cancellationToken);
         var token = linked.Token;
         var kimiAccount = webKimi || id is Primary or Secondary;
+        Guid? currentRevision = null;
+        if (webKimi && onlyIfDue)
+        {
+            try { currentRevision = KimiWebAccounts.LoadEntries(directory).FirstOrDefault(entry => entry.Id == id)?.Revision; }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException) { }
+        }
         TaskCompletionSource? pending;
         lock (gate)
         {
             if (!refreshingAccounts.TryGetValue(id, out pending))
             {
-                if (onlyIfDue && accounts.TryGetValue(id, out var last) && monotonicMilliseconds() - last.AttemptedAt < 60_000) return;
+                if (onlyIfDue && accounts.TryGetValue(id, out var last) && (!webKimi || last.Revision == currentRevision) &&
+                    monotonicMilliseconds() - last.AttemptedAt < 60_000) return;
                 refreshingAccounts.Add(id, new(TaskCreationOptions.RunContinuationsAsynchronously));
             }
         }
@@ -101,6 +108,7 @@ internal sealed class AdditionalAiUsage : IAsyncDisposable
             string? walletKeyVersion = null;
             Guid? kimiRevision = null;
             DateTime? cliCredentialTime = null;
+            string? subscriptionState = null;
             try
             {
                 if (id == DeepSeek)
@@ -115,7 +123,7 @@ internal sealed class AdditionalAiUsage : IAsyncDisposable
                         : await ZCodeAccountClient.ReadAsync(key, preferences.GlmDomestic, token).ConfigureAwait(false);
                 }
                 else if (webKimi)
-                    (result, kimiRevision) = await KimiWebAccounts.ReadAsync(directory, id, token, kimiWebClient).ConfigureAwait(false);
+                    (result, kimiRevision, subscriptionState) = await ReadWebKimiAsync(id, token).ConfigureAwait(false);
                 else if (id == Secondary && sharedKimiHome) result = new("duplicate_profile", null, null, []);
                 else
                 {
@@ -127,15 +135,10 @@ internal sealed class AdditionalAiUsage : IAsyncDisposable
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or Win32Exception)
             { result = new("unavailable", null, null, []); }
-            string? subscriptionState = null;
-            if (readSubscription is not null && kimiAccount && result.Identity is { } identity &&
-                result.State is "ok" or "unsupported" &&
-                !result.Windows.Any(w => w.Name == "monthTotal" && w.UsedPercent.HasValue && w.ResetsAt.HasValue))
+            if (readSubscription is not null && id is (Primary or Secondary) && result.Identity is { } identity && result.State is ("ok" or "unsupported") &&
+                !KimiSubscriptionReading.HasCompleteApiWindows(result.Windows, DateTimeOffset.UtcNow))
             {
-                KimiSubscriptionReading reading;
-                try { reading = await readSubscription(id, identity, token).ConfigureAwait(false); }
-                catch (Exception error) when (!token.IsCancellationRequested && error is not (OutOfMemoryException or StackOverflowException))
-                { reading = new("unavailable"); }
+                var reading = await ReadSubscriptionAsync(id, identity, token).ConfigureAwait(false);
                 result = reading.Merge(result);
                 subscriptionState = reading.State;
             }
@@ -154,7 +157,7 @@ internal sealed class AdditionalAiUsage : IAsyncDisposable
                         _ => result.Identity is not null && result.Identity == old.Reading.Identity && old.Reading.Windows.Count > 0 &&
                             (!webKimi || kimiRevision is not null && kimiRevision == old.Revision)
                     };
-                    if (reusable) snapshot = old with { Reading = old.Reading with { State = "stale" }, AttemptedAt = snapshot.AttemptedAt, CliCredentialTime = cliCredentialTime };
+                    if (reusable) snapshot = old with { Reading = old.Reading with { State = "stale" }, AttemptedAt = snapshot.AttemptedAt, CliCredentialTime = cliCredentialTime, SubscriptionState = subscriptionState };
                 }
                 accounts[id] = snapshot;
             }
@@ -169,6 +172,29 @@ internal sealed class AdditionalAiUsage : IAsyncDisposable
             }
             if (entered) accountGate.Release();
         }
+    }
+
+    async Task<KimiSubscriptionReading> ReadSubscriptionAsync(string id, string identity, CancellationToken token)
+    {
+        try { return await readSubscription!(id, identity, token).ConfigureAwait(false); }
+        catch (Exception error) when (!token.IsCancellationRequested && error is not (OutOfMemoryException or StackOverflowException))
+        { return new("unavailable"); }
+    }
+
+    async Task<(ProviderAccountReading, Guid?, string?)> ReadWebKimiAsync(string id, CancellationToken token)
+    {
+        var entry = KimiWebAccounts.LoadEntries(directory).FirstOrDefault(row => row.Id == id);
+        if (entry is null) return (new("not_configured", null, null, []), null, null);
+        var page = readSubscription is null ? null : await ReadSubscriptionAsync(id, entry.Identity, token).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
+        if (page?.IsComplete(DateTimeOffset.UtcNow) == true)
+        {
+            // 页面读取期间允许删除或重新绑定；Report 只发布仍匹配当前版本的快照。
+            return (page.Merge(new("ok", entry.Identity, entry.PlanType, [])), entry.Revision, page.State);
+        }
+        var (official, revision) = await KimiWebAccounts.ReadAsync(directory, id, token, kimiWebClient, entry.Revision).ConfigureAwait(false);
+        if (revision != entry.Revision || official.Identity != entry.Identity) return (official, revision, null);
+        return (page?.Merge(official) ?? official, revision, page?.State);
     }
 
     internal string? GetKnownKimiCliLabel(string identity)
@@ -284,7 +310,8 @@ internal sealed class AdditionalAiUsage : IAsyncDisposable
         var state = AccountState(snapshot, now, overrideState);
         long? nextPollMs = null;
         if (source is "kimi_web_oauth" or "kimi_local_api")
-            nextPollMs = accounts.TryGetValue(id, out var last) ? Math.Max(0, 60_000 - (monotonicMilliseconds() - last.AttemptedAt)) : 0;
+            nextPollMs = (source != "kimi_web_oauth" || snapshot is not null) && accounts.TryGetValue(id, out var last)
+                ? Math.Max(0, 60_000 - (monotonicMilliseconds() - last.AttemptedAt)) : 0;
         var wallet = overrideState is null ? reading?.Wallet : null;
         var windows = overrideState is null ? reading?.Windows.Select(window =>
         {

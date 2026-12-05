@@ -98,6 +98,15 @@ internal sealed partial class KimiSubscriptionPages
             var account = await bind(stop.Token);
             if (account.Id != id) throw new InvalidOperationException("授权账号与预留的账本记录不一致。");
             bound = true;
+            // 本次授权独占新建的网页配置，账号身份已由同一次设备授权核实。
+            if (!removed.Contains(id) && account.VerifiedIdentity is { Length: > 0 } identity)
+            {
+                try { File.WriteAllText(Marker(profile, identity), ""); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                {
+                    // 账号已保存，账本会为未关联的订阅页提供恢复入口。
+                }
+            }
             return account;
         }
         finally

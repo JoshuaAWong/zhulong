@@ -803,6 +803,7 @@
       if (item.timeBar) item.timeBar.value = Math.min(remaining, item.timeBar.max);
       if (!remaining) {
         item.target.textContent = "已到记录的重置时间 · 待新快照确认";
+        if (item.periodState && item.periodState.textContent !== "待新读数") item.periodState.textContent = "待新读数";
         item.timeBar?.setAttribute("aria-valuetext", "已到重置时间");
         item.summary.textContent = (item.expiredLabel || item.label) + " · 剩余未知";
         setQuotaInkLevel(item.ink, null);
@@ -941,11 +942,21 @@
       row.append(amount);
     }
     const monthly = window.name === "monthTotal" || window.name === "monthCode";
-    const resetLabel = selectedTool === "kimi" && monthly && !Number.isFinite(reset)
-      ? "月度刷新时间未返回，可在 Kimi 的「设置 → 订阅」查看。" : "重置时间 " + date(window.resets_at);
-    row.append(node("p", resetLabel + (window.source === "kimi_subscription_page" ? " · Kimi 官方订阅页" : "")), clock);
+    const resetNote = node("p", "重置时间 " + date(window.resets_at));
+    let periodState;
+    if (selectedTool === "kimi") {
+      const source = !window.source ? "Kimi 额度接口" : ({
+        kimi_subscription_page: "Kimi 官方订阅页", kimi_subscription_page_and_api: "Kimi 官方订阅页＋额度接口"
+      })[window.source] || "额度来源未知";
+      const resetLabel = Number.isFinite(reset) ? resetNote.textContent : monthly ? "月度刷新时间未返回" : "重置时间未返回";
+      const status = window.status === "stale" ? "上次读数" : !Number.isFinite(used) || !Number.isFinite(reset) ? "部分数据" : "已读取";
+      periodState = node("span", status);
+      resetNote.replaceChildren(source + " · ", periodState, " · " + resetLabel);
+      clock.hidden = !Number.isFinite(reset);
+    }
+    row.append(resetNote, clock);
     const timeBar = selectedTool === "kimi" && Number.isFinite(reset) ? appendKimiTimeBar(row, window, monthly, duration) : null;
-    quotaRows.push({ target: clock, reset: window.resets_at, label, summary, ink, timeBar,
+    quotaRows.push({ target: clock, reset: window.resets_at, label, summary, ink, timeBar, periodState,
       expiredLabel: selectedTool === "kimi" ? duration + " · 已到重置时间" : null });
     group.append(row);
   }
@@ -1016,6 +1027,33 @@
     const walletOnly = selectedTool === "deepseek";
     if (!cardOnly) renderProviderOverview(label, walletOnly, accounts, provider, report, totals);
     renderProviderAccounts(label, walletOnly, accounts, provider, report);
+  }
+  function kimiSubscriptionAction(account) {
+    if (["duplicate_account", "duplicate_profile"].includes(account.state)) return null;
+    if (account.subscription_state === "login_required") return "重新登录订阅页";
+    if (account.source === "kimi_web_oauth") return account.subscription_state === "not_paired" ? "恢复订阅页" : null;
+    if (!["ok", "stale", "unsupported"].includes(account.state)) return null;
+    return !account.subscription_state || account.subscription_state === "not_paired" ? "连接订阅页" : "打开订阅页";
+  }
+  function kimiQuotaNotes(card, account, windows) {
+    if (["duplicate_account", "duplicate_profile"].includes(account.state)) return;
+    if (account.state === "not_checked") {
+      card.append(node("p", "此来源尚无额度快照。", "fine-print"));
+      return;
+    }
+    const checked = windows.length || ["ok", "stale", "unsupported"].includes(account.state);
+    const names = new Set(windows.map(window => window.name));
+    const missing = [["monthTotal", "月度总额度"], ["limit7d", "周额度"], ["limit5h", "5 小时额度"]]
+      .filter(([name]) => !names.has(name)).map(([, label]) => label);
+    if (checked && missing.length) card.append(node("p", "本次未取得" + missing.join("、") + "。", "fine-print"));
+    const action = kimiSubscriptionAction(account);
+    if (account.subscription_state === "login_required" || account.subscription_state === "not_paired" && missing.length) {
+      const problem = account.subscription_state === "login_required" ? "订阅页登录已失效。" : "此来源尚未与官方订阅页配对。";
+      const where = nativeBridge && !cardOnly ? "点" : "在烛龙主窗口点";
+      card.append(node("p", problem + (action ? where + "「" + action + "」可恢复网页读数。" : ""), "fine-print"));
+    } else if (missing.length && account.subscription_state === "unavailable") {
+      card.append(node("p", "本次未能读取官方订阅页。", "fine-print"));
+    }
   }
   function renderProviderOverview(label, walletOnly, accounts, provider, report, totals) {
     text("#usage .page-title h2", label + (walletOnly ? " API 钱包" : " 会话账本"));
@@ -1091,10 +1129,9 @@
           rename.setAttribute("aria-label", "修改 " + (account.label || "账户") + " 的备注");
           rename.addEventListener("click", () => request("show-ai-settings", { metric: account.id }).catch(error => { usageStatus.textContent = error.message; }));
           actions.append(rename);
-          if (!["duplicate_account", "duplicate_profile"].includes(account.state) &&
-              !windows.some(w => w.name === "monthTotal" && !w.source && w.used_percent != null && w.resets_at)) {
-            const linked = account.subscription_state && account.subscription_state !== "not_paired";
-            const connect = node("button", linked ? "打开订阅页" : "连接订阅页", "text-button");
+          const subscriptionAction = kimiSubscriptionAction(account);
+          if (subscriptionAction) {
+            const connect = node("button", subscriptionAction, "text-button");
             connect.setAttribute("aria-label", (account.label || "账户") + "的官方订阅页");
             connect.addEventListener("click", () => request("connect-kimi-subscription", { metric: account.id }).catch(error => { usageStatus.textContent = error.message; }));
             actions.append(connect);
@@ -1105,7 +1142,8 @@
       const balances = Array.isArray(account.balances) ? account.balances : [];
       const state = providerState(account.state, windows.length > 0 || balances.length > 0 || Number.isFinite(account.account_tokens));
       card.append(head, node("p", [state, account.plan_type, ({ kimi_local_api: "Kimi 本地接口", kimi_web_oauth: "Kimi 账号授权", glm_official_plan: "GLM 官方套餐", deepseek_official_balance: "DeepSeek 官方接口" })[account.source], account.fetched_at && "更新于 " + date(account.fetched_at)].filter(Boolean).join(" · "), "fine-print"));
-      if (nativeBridge && !cardOnly && isKimiBinding && ["auth_expired", "login_required", "auth_required"].includes(account.state)) {
+      if (nativeBridge && !cardOnly && isKimiBinding && !kimiSubscriptionAction(account) &&
+          ["auth_expired", "login_required", "auth_required"].includes(account.state)) {
         card.append(node("p", "在「管理账户」删除过期绑定，再新增网页账号。", "fine-print"));
       }
       if (nativeBridge && !cardOnly && isKimi && !isKimiBinding && account.state === "duplicate_account") {
@@ -1128,19 +1166,8 @@
       if (count.dataset.tokenCount !== undefined) accountTotal.append(" Token");
       card.append(accountTotal);
       windows.forEach((window, index) => quotaWindow(card, window, JSON.stringify([selectedTool, account.id, window.name || index])));
-      if (isKimi && account.state === "not_checked") {
-        const hint = nativeBridge && !cardOnly ? "点击「更新额度」" : "在烛龙主窗口的 Kimi Code 账本更新额度，";
-        card.append(node("p", hint + "可查询此来源的月度、周和 5 小时额度。", "fine-print"));
-      } else if (isKimi && windows.length) {
-        const names = new Set(windows.map(window => window.name));
-        if (!names.has("monthTotal")) {
-          const unavailable = account.subscription_state && account.subscription_state !== "not_paired";
-          card.append(node("p", unavailable ? "本次未读到月度总额度，可打开订阅页核对登录和用量。" :
-            "在主窗口点击此账号的「连接订阅页」，登录后可同步月度总额度和重置时间。", "fine-print"));
-        }
-        const missing = [["limit7d", "周"], ["limit5h", "5 小时"]].filter(([name]) => !names.has(name));
-        if (missing.length) card.append(node("p", "此来源未返回" + missing.map(([, caption]) => caption).join("、") + "额度和重置时间。", "fine-print"));
-      } else if (!windows.length && account.state !== "duplicate_account") {
+      if (isKimi) kimiQuotaNotes(card, account, windows);
+      else if (!windows.length && account.state !== "duplicate_account") {
         card.append(node("p", "剩余额度和重置时间未知。", "fine-print"));
       }
       if (isKimi && account.id === "kimi-secondary") card.append(KimiCard.daily(account.local_report, "独立 CLI 目录", account.id, formatTokens));

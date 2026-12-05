@@ -6,6 +6,8 @@ namespace Zhulong.Runtime.Providers.AI;
 public sealed record KimiWebAccount(string Id, string Label, bool Domestic)
 {
     public bool LinkedExistingCli { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? VerifiedIdentity { get; init; }
 }
 
 public static class KimiWebAccounts
@@ -63,7 +65,7 @@ public static class KimiWebAccounts
             token.ThrowIfCancellationRequested();
             SaveBinding(directory, id, entries, credentials.RefreshToken);
             ActiveTokens[(directory, id)] = credentials;
-            return updated.View with { LinkedExistingCli = cliLabel is not null };
+            return updated.View with { LinkedExistingCli = cliLabel is not null, VerifiedIdentity = identity.Identity };
         }
         finally { Mutation.Release(); }
     }
@@ -113,16 +115,16 @@ public static class KimiWebAccounts
     }
 
     internal static Task<(ProviderAccountReading Reading, Guid? Revision)> ReadAsync(string directory, string id,
-        CancellationToken token, KimiWebClient? client = null) => ReadAsync(client ?? Client, directory, id, token);
+        CancellationToken token, KimiWebClient? client = null, Guid? expectedRevision = null) => ReadAsync(client ?? Client, directory, id, token, expectedRevision);
 
     internal static async Task<(ProviderAccountReading Reading, Guid? Revision)> ReadAsync(KimiWebClient client,
-        string directory, string id, CancellationToken token)
+        string directory, string id, CancellationToken token, Guid? expectedRevision = null)
     {
         await Mutation.WaitAsync(token).ConfigureAwait(false);
         try
         {
             var account = LoadEntries(directory).FirstOrDefault(entry => entry.Id == id);
-            if (account is null) return (new("not_configured", null, null, []), null);
+            if (account is null || expectedRevision.HasValue && account.Revision != expectedRevision) return (new("not_configured", null, null, []), null);
             var key = (directory, id);
             var fromCache = ActiveTokens.TryGetValue(key, out var cached) &&
                 cached.ExpiresAt > DateTimeOffset.UtcNow.AddSeconds(30);

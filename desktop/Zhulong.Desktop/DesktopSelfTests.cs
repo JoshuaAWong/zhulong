@@ -25,8 +25,19 @@ internal static class DesktopSelfTests
             var monthly = KimiSubscriptionText.Parse(JsonSerializer.Serialize(new { state = "ok", used = 0d, reset = monthReset }));
             Check(monthly is { State: "ok", UsedPercent: 0 } && monthly.ResetsAt?.ToString("yyyy-MM-dd HH:mm",
                 System.Globalization.CultureInfo.InvariantCulture) == monthReset, "订阅页 0% 与本地月重置时分应保留");
-            Check(KimiSubscriptionText.Parse("""{"state":"ok","used":30.66}""").State == "unavailable" &&
-                KimiSubscriptionText.Parse("""{"state":"login_required"}""").UsedPercent is null, "月重置时间缺失、登录失效应保留未知状态");
+            var yearBoundary = new DateTimeOffset(now.Year + 1, 1, 1, 0, 0, 0, TimeSpan.FromHours(8));
+            var windows = KimiSubscriptionText.Parse(JsonSerializer.Serialize(new { state = "ok", zone = "Asia/Shanghai",
+                month = new { used = 30.66 }, fiveHour = new { used = 0d, reset = yearBoundary.ToString("MM-dd HH:mm") },
+                week = new { used = .4, reset = yearBoundary.AddDays(3).ToString("MM-dd HH:mm") } }), yearBoundary.AddHours(-2));
+            Check(windows is { State: "ok", UsedPercent: 30.66, ResetsAt: null, FiveHour.UsedPercent: 0, Week.UsedPercent: .4 } &&
+                windows.FiveHour.ResetsAt == yearBoundary && windows.Week.ResetsAt == yearBoundary.AddDays(3),
+                "月、周、五小时应独立解析；缺时间保留比例，无年份的重置按页面时区解析跨年");
+            var partial = KimiSubscriptionText.Parse(JsonSerializer.Serialize(new { state = "ok", zone = "UTC",
+                fiveHour = new { used = 0, reset = yearBoundary.AddMonths(6).ToString("MM-dd HH:mm") },
+                week = new { used = 123 } }), yearBoundary);
+            Check(partial is { State: "ok", FiveHour: { UsedPercent: 0, ResetsAt: null }, Week: null } &&
+                KimiSubscriptionText.Parse("""{"state":"login_required"}""").UsedPercent is null,
+                "越界的年省略日期与无效百分比应保持未知，登录失效不带额度");
             var traySample = new SystemSnapshot(now, 75, 30, 40, 50, 16, 32, 0, []);
             using var tooltip = new System.Windows.Forms.NotifyIcon { Text = Program.FormatTrayTooltip(traySample) };
             Check(tooltip.Text.Contains("CPU 0%") &&

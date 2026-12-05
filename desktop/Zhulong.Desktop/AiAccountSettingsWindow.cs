@@ -266,7 +266,7 @@ internal sealed class AiAccountSettingsWindow : Window
                 var account = await subscriptions.AuthorizeAsync(this, flow.AccountId, flow,
                     ct => KimiWebAccounts.BindAsync(directory, flow, accountLabel, null, ct, existingCliLabel), token);
                 if (!closed) label.Clear();
-                return (account.Id, (account.LinkedExistingCli ? "已关联本机账号「" : "已绑定「") + account.Label + "」，可回到账本查看额度。");
+                return (account.Id, (account.LinkedExistingCli ? "已关联本机账号「" : "已绑定「") + account.Label + "」。月度、周和 5 小时额度会自动同步到账本。");
             });
         }
 

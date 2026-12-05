@@ -338,12 +338,11 @@ internal sealed class DesktopWindow : Window
         { if (id.HasValue) Reply(new { id, error = error.Message }); }
     }
 
-    internal async Task RefreshAiAccountsAsync(string? accountId)
+    internal async Task RefreshAiAccountsAsync()
     {
         if (closed || !pageReady) return;
         var generation = ++aiUsageGeneration;
-        var api = accountId is null ? "usage" : usageCard ? "refresh-kimi-account" : "refresh-provider-account";
-        var value = await hub.QueryAsync(api, accountId ?? (usageCard ? "kimi-card" : null));
+        var value = await hub.QueryAsync("usage", usageCard ? "kimi-card" : null);
         if (generation == aiUsageGeneration) Reply(new { kind = "usage-updated", value });
     }
 
