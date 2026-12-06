@@ -138,7 +138,9 @@ const KimiCard = (() => {
   }
   function quotaPolling(query, render, onError, allowRefresh) {
     let visible = false, generation = 0, timer;
-    const targets = snapshot => quotaAccounts(snapshot?.provider_reports?.find(provider => provider.tool === "kimi")?.accounts || []);
+    // 网页账号由桌面后台轮询，界面继续按需刷新本地 CLI 账号。
+    const targets = snapshot => quotaAccounts(snapshot?.provider_reports?.find(provider => provider.tool === "kimi")?.accounts || [])
+      .filter(account => account.source !== "kimi_web_oauth");
     async function poll(current) {
       let nextDelay = 60000;
       try {
@@ -198,6 +200,7 @@ const KimiCard = (() => {
       if(msg?.kind==="init"){token=msg.token;hostVisible=msg.visible!==false;readTheme(msg.theme);syncVisibility();return;}
       if(msg?.kind==="window-state"){hostVisible=msg.visible!==false;syncVisibility();return;}
       if(msg?.kind==="card-theme"){readTheme(msg.theme);return;}
+      if(msg?.kind==="kimi-quota-updated"&&hostVisible&&!document.hidden){render(msg.value);return;}
       if(msg?.kind==="usage-updated"&&hostVisible&&!document.hidden){render(msg.value);syncQuota(true,true);}
     });
     if(bridge)bridge.postMessage({kind:"ready"});else status.textContent="请从烛龙桌面挂件打开用量卡。";

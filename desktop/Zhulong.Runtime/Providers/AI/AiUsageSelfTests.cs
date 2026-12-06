@@ -543,6 +543,7 @@ public static class AiUsageSelfTests
             handler.Reply(HttpMethod.Get, domesticQuota, new { }, bearer: "access-rebound", status: HttpStatusCode.ServiceUnavailable);
             await source.RefreshAccountAsync(first.Id, token);
             check(BoundAccount().GetProperty("windows").GetArrayLength() == 0, "重新绑定后的失败不能沿用旧授权的快照");
+            await CheckBoundKimiPollingAsync(data, first.Id, second.Id, client, handler, reset, check);
             opened = new(TaskCreationOptions.RunContinuationsAsynchronously);
             pageResult = new(TaskCreationOptions.RunContinuationsAsynchronously);
             var removed = changing.RefreshAccountAsync(first.Id, token);
@@ -562,6 +563,55 @@ public static class AiUsageSelfTests
             foreach (var account in KimiWebAccounts.Load(data))
                 await KimiWebAccounts.RemoveAsync(data, account.Id, token);
         }
+    }
+
+    static async Task CheckBoundKimiPollingAsync(string data, string first, string second, KimiWebClient client,
+        KimiWebHttp handler, DateTimeOffset reset, Action<bool, string> check)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var token = timeout.Token;
+        var opened = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<KimiSubscriptionReading>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var page = new KimiSubscriptionReading("ok", 20, reset.AddDays(8), new(5, reset), new(25, reset.AddDays(2)));
+        var calls = new List<string>();
+        var notifications = 0;
+        long elapsed = 0;
+        await using var source = new AdditionalAiUsage(data, kimiWebClient: client, monotonicMilliseconds: () => elapsed,
+            readSubscription: (id, _, cancellation) =>
+            {
+                calls.Add(id);
+                if (id == first && elapsed == 0)
+                {
+                    opened.TrySetResult();
+                    return release.Task.WaitAsync(cancellation);
+                }
+                return Task.FromResult(id == first ? new KimiSubscriptionReading("timeout") : page);
+            });
+        Task Poll() => source.RefreshBoundKimiAsync(() => notifications++, token);
+        var run = Poll();
+        await opened.Task.WaitAsync(token);
+        var manual = source.RefreshAccountAsync(first, token);
+        var otherProvider = await source.RefreshAccountAsync("deepseek", token);
+        check(otherProvider && !manual.IsCompleted, "后台 Kimi 网页读取不阻塞其他平台，同账号的手动读取等待在途结果");
+        release.SetResult(page);
+        await run;
+        check(!await manual && calls.SequenceEqual([first, second]) && notifications == 2,
+            "没有页面发起请求也会更新两个绑定，手动重叠不会发出额外请求");
+        elapsed = 59_999;
+        await Poll();
+        check(calls.Count == 2 && notifications == 2, "一分钟内不再请求，不发布重复额度");
+        elapsed = 60_000;
+        handler.Reply(HttpMethod.Get, "https://api.kimi.com/coding/v1/usages", new { },
+            bearer: "access-rebound", status: HttpStatusCode.TooManyRequests);
+        await Poll();
+        var rows = JsonSerializer.SerializeToElement(source.Report(kimiOnly: true))[0].GetProperty("accounts").EnumerateArray();
+        var bound = rows.Where(row => row.GetProperty("source").GetString() == "kimi_web_oauth").ToArray();
+        check(calls.SequenceEqual([first, second, first, second]) && notifications == 4 && handler.Remaining == 0 &&
+            bound[0].GetProperty("subscription_state").GetString() == "timeout" &&
+            bound[0].GetProperty("windows").EnumerateArray().Any(window => window.GetProperty("name").GetString() == "monthTotal" &&
+                window.GetProperty("retained").GetBoolean() && window.GetProperty("remaining_percent").GetDouble() == 80) &&
+            bound[1].GetProperty("windows").GetArrayLength() == 3,
+            "单账号订阅页超时及接口频率限制保留其上次读数，同轮其他账号照常更新");
     }
 
     static async Task CheckWebSubscriptionOrderAsync(string data, string id, string identity, KimiWebClient client,

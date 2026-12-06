@@ -93,6 +93,12 @@ internal static class Program
                 hub = new DataHub(directory, (id, identity, token) => dispatcher.InvokeAsync(
                     () => subscriptions.ReadAsync(id, identity, token),
                     System.Windows.Threading.DispatcherPriority.Background, token).Task.Unwrap());
+                hub.KimiQuotaChanged += value => dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, new Action(() =>
+                {
+                    if (quitting) return;
+                    window?.PublishBackgroundKimiQuota(value);
+                    usageCard?.PublishBackgroundKimiQuota(value);
+                }));
                 trayIcon = CreateIcon();
                 tray = new Forms.NotifyIcon { Text = "烛龙 · 正在采样", Icon = trayIcon, Visible = true };
                 tray.MouseUp += (_, args) =>

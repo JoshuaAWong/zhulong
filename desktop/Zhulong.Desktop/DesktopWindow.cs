@@ -353,6 +353,12 @@ internal sealed class DesktopWindow : Window
         Reply(new { kind = "usage-updated", value });
     }
 
+    internal void PublishBackgroundKimiQuota(object? value)
+    {
+        if (closed || !pageReady || !WindowVisible) return;
+        Reply(new { kind = "kimi-quota-updated", value });
+    }
+
     void Reply(object message)
     {
         if (!closed && view?.CoreWebView2 is { } core)

@@ -13,7 +13,7 @@ internal sealed class AdditionalAiUsage : IAsyncDisposable
     readonly Func<string, string, CancellationToken, Task<KimiSubscriptionReading>>? readSubscription;
     readonly Func<long> monotonicMilliseconds;
     readonly Dictionary<string, AccountSnapshot> accounts = new(StringComparer.Ordinal);
-    readonly SemaphoreSlim localGate = new(1), accountGate = new(1);
+    readonly SemaphoreSlim localGate = new(1), accountGate = new(1), kimiAccountGate = new(1);
     readonly CancellationTokenSource stopping = new();
     readonly object gate = new();
     readonly Dictionary<string, TaskCompletionSource> refreshingAccounts = new(StringComparer.Ordinal);
@@ -84,15 +84,25 @@ internal sealed class AdditionalAiUsage : IAsyncDisposable
         finally { localGate.Release(); }
     }
 
-    internal async Task RefreshAccountAsync(string id, CancellationToken cancellationToken, bool onlyIfDue = false)
+    internal async Task RefreshBoundKimiAsync(Action refreshed, CancellationToken token)
+    {
+        foreach (var account in KimiWebAccounts.LoadEntries(directory))
+        {
+            token.ThrowIfCancellationRequested();
+            if (await RefreshAccountAsync(account.Id, token, onlyIfDue: true, account.Revision).ConfigureAwait(false))
+                refreshed();
+        }
+    }
+
+    internal async Task<bool> RefreshAccountAsync(string id, CancellationToken cancellationToken, bool onlyIfDue = false, Guid? boundRevision = null)
     {
         var webKimi = KimiWebAccounts.IsAccountId(id);
         if (id is not (Primary or Secondary or Glm or DeepSeek) && !webKimi) throw new ArgumentException("未知的 AI 账户。");
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(stopping.Token, cancellationToken);
         var token = linked.Token;
         var kimiAccount = webKimi || id is Primary or Secondary;
-        Guid? currentRevision = null;
-        if (webKimi && onlyIfDue)
+        var currentRevision = boundRevision;
+        if (webKimi && onlyIfDue && currentRevision is null)
         {
             try { currentRevision = KimiWebAccounts.LoadEntries(directory).FirstOrDefault(entry => entry.Id == id)?.Revision; }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException) { }
@@ -103,22 +113,23 @@ internal sealed class AdditionalAiUsage : IAsyncDisposable
             if (!refreshingAccounts.TryGetValue(id, out pending))
             {
                 if (onlyIfDue && accounts.TryGetValue(id, out var last) && (!webKimi || last.Revision == currentRevision) &&
-                    monotonicMilliseconds() - last.AttemptedAt < 60_000) return;
+                    monotonicMilliseconds() - last.AttemptedAt < 60_000) return false;
                 refreshingAccounts.Add(id, new(TaskCreationOptions.RunContinuationsAsynchronously));
             }
         }
         if (pending is not null)
         {
             if (kimiAccount) await pending.Task.WaitAsync(token).ConfigureAwait(false);
-            return;
+            return false;
         }
+        var providerGate = kimiAccount ? kimiAccountGate : accountGate;
         var entered = false;
         try
         {
-            // 不同 Kimi 账号按次读取；同一账号在途时只发一次查询。
+            // Kimi 按账号串行读取，后台读订阅页期间其他平台仍可手动查询。
             var wait = kimiAccount ? Timeout.Infinite : 0;
-            entered = await accountGate.WaitAsync(wait, token).ConfigureAwait(false);
-            if (!entered) return;
+            entered = await providerGate.WaitAsync(wait, token).ConfigureAwait(false);
+            if (!entered) return false;
             var attemptedAt = monotonicMilliseconds();
             ProviderAccountReading result;
             AiAccountPreferences? preferences = null;
@@ -190,6 +201,8 @@ internal sealed class AdditionalAiUsage : IAsyncDisposable
             if (webKimi && kimiRevision is { } revision && (freshMonth is not null || subscriptionState == "account_mismatch"))
                 await KimiWebAccounts.SaveMonthlyAsync(directory, id, revision, freshMonth, subscriptionState == "account_mismatch", token)
                     .ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+            return true;
         }
         finally
         {
@@ -199,7 +212,7 @@ internal sealed class AdditionalAiUsage : IAsyncDisposable
                 if (token.IsCancellationRequested) completion!.SetCanceled(token);
                 else completion!.SetResult();
             }
-            if (entered) accountGate.Release();
+            if (entered) providerGate.Release();
         }
     }
 
@@ -409,11 +422,13 @@ internal sealed class AdditionalAiUsage : IAsyncDisposable
         stopping.Cancel();
         await localGate.WaitAsync().ConfigureAwait(false);
         await accountGate.WaitAsync().ConfigureAwait(false);
+        await kimiAccountGate.WaitAsync().ConfigureAwait(false);
         kimi.Dispose();
         secondKimi.Dispose();
         glm.Dispose();
         localGate.Dispose();
         accountGate.Dispose();
+        kimiAccountGate.Dispose();
         stopping.Dispose();
     }
 

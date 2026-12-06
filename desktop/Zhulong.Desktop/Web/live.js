@@ -42,7 +42,7 @@
   const pending = new Map(), histories = new Map();
   let token = null, sequence = 0, refreshTimer = null, quotaTimer = null;
   let latest = null, liveReadout = null, usage = null, lastUsageRead = 0, refreshing = false, usageBusy = false;
-  let usagePushVersion = 0;
+  let usagePushVersion = 0, backgroundKimi = null;
   let kimiRefreshProgress = "";
   let deferredUsageText = null;
   let health = null, eventHours = 24, actionBusy = false;
@@ -58,6 +58,10 @@
     if (className) result.className = className;
     return result;
   }
+  const kimiProvider = value => value?.provider_reports?.find(provider => provider.tool === "kimi");
+  const mergeKimiProvider = (value, kimi) => ({
+    ...value, provider_reports: [kimi, ...(value?.provider_reports || []).filter(provider => provider.tool !== "kimi")]
+  });
   function request(api, parameters = {}) {
     if (!bridge || !token) return Promise.reject(new Error("桌面数据桥尚未就绪"));
     const id = ++sequence;
@@ -65,7 +69,7 @@
       // 网页账号遇到凭据过期会先续期再重读，也可能等候另一笔设置查询。
       const timeoutMs = ["refresh-kimi-account", "poll-kimi-account"].includes(api) ? 90000 : 20000;
       const timer = api === "action" ? null : setTimeout(() => { pending.delete(id); reject(new Error("读取超时")); }, timeoutMs);
-      pending.set(id, { api, resolve, reject, timer });
+      pending.set(id, { api, resolve, reject, timer, backgroundKimi });
       bridge.postMessage({ kind: "query", id, token, api, ...parameters });
     });
   }
@@ -73,7 +77,11 @@
     const item = pending.get(message?.id);
     if (!item) return;
     clearTimeout(item.timer); pending.delete(message.id);
-    if (message.error) item.reject(new Error(message.error)); else item.resolve(message.result);
+    if (message.error) { item.reject(new Error(message.error)); return; }
+    const result = message.result;
+    // 已在途中读取的缓存响应可能落后于新推送，以新推送保留最新的 Kimi 信息。
+    const behindPush = item.api === "usage" && backgroundKimi && item.backgroundKimi !== backgroundKimi && kimiProvider(result);
+    item.resolve(behindPush ? mergeKimiProvider(result, backgroundKimi) : result);
   }
   function cancelPending(keepKimiRefresh = false) {
     for (const [id, item] of pending) {
@@ -120,19 +128,23 @@
       renderProviderUsage(value?.provider_reports?.find(provider => provider.tool === "kimi"));
     }, countdown, request, message => {
       if (message?.kind === "init") token = message.token;
+      else if (message?.kind === "kimi-quota-updated") backgroundKimi = kimiProvider(message.value) || backgroundKimi;
+      else if (message?.kind === "usage-updated") backgroundKimi = null;
       else receiveQuery(message);
     });
     return;
   }
   let hostVisible = true;
-  const pollKimi = KimiCard.quotaPolling(request, value => {
-    const kimi = value?.provider_reports?.find(provider => provider.tool === "kimi");
-    if (!kimi) return;
-    const others = (usage?.provider_reports || []).filter(provider => provider.tool !== "kimi");
-    applyUsage({ report: null, ...usage, provider_reports: [kimi, ...others] });
-  }, error => { usageStatus.textContent = "Kimi 额度更新失败：" + error.message; }, true);
+  function applyKimiProvider(kimi) {
+    if (kimi) applyUsage(mergeKimiProvider({ report: null, ...usage }, kimi));
+  }
+  const pollKimi = KimiCard.quotaPolling(request, value => applyKimiProvider(kimiProvider(value)),
+    error => { usageStatus.textContent = "Kimi 额度更新失败：" + error.message; }, true);
+  function kimiPanelVisible() {
+    return nativeBridge && token && hostVisible && !document.hidden && selectedTool === "kimi" && !$("#usage").hidden;
+  }
   function syncKimiPolling(restart = false) {
-    pollKimi(Boolean(nativeBridge && token && hostVisible && !document.hidden && selectedTool === "kimi" && !$("#usage").hidden), restart);
+    pollKimi(Boolean(kimiPanelVisible()), restart);
   }
   new MutationObserver(() => syncKimiPolling()).observe($("#usage"), { attributes: true, attributeFilter: ["hidden"] });
   function status(value) { text(".sample-time", value); $(".sample-time").title = value; }
@@ -1389,7 +1401,15 @@
     }
     if (nativeBridge && message?.kind === "window-state") { setWindowMode(message.state); hostVisible = message.visible !== false; syncKimiPolling(); return; }
     if (nativeBridge && message?.kind === "live-readout") { applyLiveReadout(message.value); return; }
+    if (nativeBridge && message?.kind === "kimi-quota-updated") {
+      if (kimiPanelVisible()) {
+        backgroundKimi = kimiProvider(message.value) || backgroundKimi;
+        applyKimiProvider(backgroundKimi);
+      }
+      return;
+    }
     if (nativeBridge && message?.kind === "usage-updated") {
+      backgroundKimi = null;
       usagePushVersion++;
       displayUsage(message.value);
       lastUsageRead = Date.now();

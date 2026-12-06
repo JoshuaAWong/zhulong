@@ -33,6 +33,7 @@ public sealed class RuntimeHost : IDisposable
     readonly CommitLimitMonitor commitLimits;
     readonly AiUsageService usage;
     readonly AdditionalAiUsage additionalUsage;
+    readonly bool syncBoundKimi;
     readonly CancellationTokenSource stopped=new();
     readonly SemaphoreSlim throttleWorkflow=new(1,1);
     readonly Dictionary<string,AlertDecision> pending=new(),manualActions=new();
@@ -63,6 +64,7 @@ public sealed class RuntimeHost : IDisposable
     public void RefreshMemoryNotices() => Interlocked.Exchange(ref refreshMemoryNotices, 1);
     public event Action<LiveSystemReadout>? ReadoutChanged;
     public event Action<LiveNetworkReadout>? LiveNetworkChanged;
+    public event Action<object?>? KimiQuotaChanged;
     public RuntimeHost(string directory, Func<string, string, CancellationToken, Task<KimiSubscriptionReading>>? readKimiSubscription = null)
     {
         this.directory=directory;Directory.CreateDirectory(directory);
@@ -74,6 +76,7 @@ public sealed class RuntimeHost : IDisposable
         commitLimits = new(Settings, RecordCommitLimit);
         usage=new(Path.Combine(directory,"ai.db"));
         additionalUsage=new(directory, readSubscription: readKimiSubscription);
+        syncBoundKimi = readKimiSubscription is not null;
         foreach(var policy in Settings.TrimProcesses)
         {
             var minimum = policy.ManualMinWorkingSetMiB is { } manualMiB ? $"{manualMiB} MiB" : $"{policy.MinWorkingSetGb:F1} GiB";
@@ -99,6 +102,9 @@ public sealed class RuntimeHost : IDisposable
                RunLoop("AI统计",TimeSpan.FromSeconds(60),async()=>{await usage.ScanAsync(stopped.Token);await additionalUsage.RefreshLocalAsync(stopped.Token);}),
                RunLoop("自身资源",TimeSpan.FromHours(1),()=>{using var process=Process.GetCurrentProcess();lock(storeGate)store.SaveSelf(DateTimeOffset.UtcNow,process.PrivateMemorySize64,process.WorkingSet64,process.HandleCount,process.TotalProcessorTime.TotalSeconds);return Task.CompletedTask;}),
                RunLoop("历史清理",TimeSpan.FromHours(6),()=>{lock(storeGate)store.Cleanup(Settings.RetentionDays);return Task.CompletedTask;})];
+        if (syncBoundKimi)
+            loops = [..loops, RunLoop("Kimi 额度", TimeSpan.FromSeconds(5), () =>
+                additionalUsage.RefreshBoundKimiAsync(() => KimiQuotaChanged?.Invoke(KimiQuotaReport()), stopped.Token))];
         if (Settings.CommitLimitsEnabled && Settings.CommitLimits.Count != 0)
             loops = [..loops, RunLoop("进程提交硬限", TimeSpan.FromSeconds(1), () =>
             { commitLimits.Scan(allowNew: !Paused); return Task.CompletedTask; })];
@@ -314,9 +320,7 @@ public sealed class RuntimeHost : IDisposable
             case "poll-kimi-account" when metric is "kimi-primary" or "kimi-secondary" || KimiWebAccounts.IsAccountId(metric):
             case "refresh-kimi-account" when metric is "kimi-primary" or "kimi-secondary" || KimiWebAccounts.IsAccountId(metric):
                 if (api != "usage") await additionalUsage.RefreshAccountAsync(metric!, stopped.Token, onlyIfDue: api == "poll-kimi-account");
-                var card = new JsonObject { ["provider_reports"] = JsonSerializer.SerializeToNode(additionalUsage.Report(kimiOnly: true)) };
-                PreserveTokenPrecision(card);
-                return JsonSerializer.SerializeToElement(card);
+                return KimiQuotaReport();
             case "usage":return AiReport(await usage.ReportAsync(stopped.Token));
             case "refresh-usage":
                 var local=await usage.RefreshAsync(stopped.Token);
@@ -330,6 +334,13 @@ public sealed class RuntimeHost : IDisposable
             case "actions":lock(decisionGate)return pending.Concat(manualActions).Select(x=>new {id=x.Key,title=x.Value.Title,text=x.Value.Text,action=x.Value.SuggestedAction,target=x.Value.Target??x.Value.ProcessName}).ToArray();
             default:throw new ArgumentException("不支持的面板请求。");
         }
+    }
+
+    JsonElement KimiQuotaReport()
+    {
+        var card = new JsonObject { ["provider_reports"] = JsonSerializer.SerializeToNode(additionalUsage.Report(kimiOnly: true)) };
+        PreserveTokenPrecision(card);
+        return JsonSerializer.SerializeToElement(card);
     }
     JsonElement AiReport(string text)
     {
