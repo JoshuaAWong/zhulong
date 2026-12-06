@@ -826,14 +826,17 @@
         item.ink.classList.remove("quota-ink-paced");
         item.ink.style.removeProperty("--quota-pace");
         item.ink.removeAttribute("title");
-        setQuotaInkLevel(item.ink, null);
+        if (item.ink.dataset.inkLevel !== "unknown") {
+          setQuotaInkLevel(item.ink, null);
+          item.periodCard?.style.removeProperty("--kimi-period-used");
+        }
         return;
       }
       const days = Math.floor(remaining / 86400), hours = Math.floor(remaining % 86400 / 3600), minutes = Math.floor(remaining % 3600 / 60), seconds = remaining % 60;
       item.target.textContent = "还需 " + (days ? days + "天 " : "") + hours + "小时 " + minutes + "分 " + seconds + "秒";
       if (item.timeBar) {
-        const expected = Math.min(100, secondsLeft / item.timeBar.max * 100);
-        const paceLabel = "匀速参考剩余 " + number(expected, 2) + "%";
+        const expected = 100 - Math.min(100, secondsLeft / item.timeBar.max * 100);
+        const paceLabel = "匀速参考已用 " + number(expected, 2) + "%";
         item.ink.style.setProperty("--quota-pace", expected + "%");
         item.ink.classList.add("quota-ink-paced");
         item.ink.title = paceLabel;
@@ -854,8 +857,8 @@
     }
   }
 
-  function setQuotaInkLevel(track, remaining) {
-    const level = Number.isFinite(remaining) ? Math.min(100, Math.max(0, remaining)) : null;
+  function setQuotaInkLevel(track, value) {
+    const level = Number.isFinite(value) ? Math.min(100, Math.max(0, value)) : null;
     if (level === null) {
       track.dataset.inkLevel = "unknown";
       track.style.removeProperty("--quota-level");
@@ -869,11 +872,11 @@
     track.style.setProperty("--quota-level", level + "%");
   }
 
-  function quotaInk(remaining, key) {
+  function quotaInk(value, key) {
     const track = node("div", undefined, "quota-ink");
     track.setAttribute("aria-hidden", "true");
     track.append(node("span", undefined, "quota-ink-fill"));
-    setQuotaInkLevel(track, remaining);
+    setQuotaInkLevel(track, value);
     if (key) track.dataset.quotaKey = key;
     const level = track.dataset.inkLevel, previous = previousInkLevels.get(key);
     if (level !== "unknown") {
@@ -985,8 +988,9 @@
     const prefix = nested ? "" : duration + " · ";
     const expiredSummary = monthHistory ? prefix + "上次剩余 " + quotaPercent(remaining) + " · 当前额度待更新"
       : (kimi ? prefix + "已到重置时间" : label) + " · 剩余未知";
-    const ink = quotaInk(resetPassed ? null : remaining, key);
+    const ink = quotaInk(resetPassed || !Number.isFinite(remaining) ? null : kimi ? used : remaining, key);
     if (nested) {
+      if (window.status === "fresh" && !retained) row.style.setProperty("--kimi-period-used", ink.style.getPropertyValue("--quota-level"));
       const head = node("div", undefined, "kimi-quota-period-head");
       head.append(node("h4", duration), summary);
       row.append(head);
@@ -1017,7 +1021,7 @@
     if (kimi && window.fetched_at) row.append(node("p", (retained || window.status === "stale" ? "上次更新于 " : "更新于 ") + date(window.fetched_at), "kimi-quota-read-at"));
     row.append(clock);
     const timeBar = kimi && Number.isFinite(reset) ? appendKimiTimeBar(row, window, monthly, duration) : null;
-    quotaRows.push({ target: clock, reset, summary, ink, timeBar,
+    quotaRows.push({ target: clock, reset, summary, ink, timeBar, periodCard: nested ? row : null,
       periodState: retained && monthHistory ? null : periodState, expiredSummary });
     group.append(row);
     return row;
@@ -1297,7 +1301,7 @@
     }
     if (cards.childElementCount) {
       if (isKimi && cards.querySelector(".kimi-time-scale")) {
-        quotaSection.append(node("p", "额度条刻度表示匀速消耗的参考剩余，月按 31 天估算。卡片深浅综合月、周余量和距重置的时间，余量多、越近重置就越深。", "fine-print kimi-quota-legend"));
+        quotaSection.append(node("p", "额度条和周期底色表示已用比例，竖线是匀速消耗的参考已用量，月按 31 天估算。外层账号底色综合月、周余量和距重置的时间。", "fine-print kimi-quota-legend"));
       }
       quotaSection.append(cards);
     }
