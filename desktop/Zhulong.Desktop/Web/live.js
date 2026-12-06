@@ -823,9 +823,12 @@
         if (item.periodState && item.periodState.textContent !== "待新读数") item.periodState.textContent = "待新读数";
         item.timeBar?.setAttribute("aria-valuetext", "已到重置时间");
         item.summary.textContent = item.expiredSummary;
-        item.ink.classList.remove("quota-ink-paced");
-        item.ink.style.removeProperty("--quota-pace");
-        item.ink.removeAttribute("title");
+        if (item.pace && !item.pace.hidden) {
+          item.pace.hidden = true;
+          item.ink.classList.remove("quota-ink-paced");
+          item.ink.style.removeProperty("--quota-pace");
+          item.ink.removeAttribute("title");
+        }
         if (item.ink.dataset.inkLevel !== "unknown") {
           setQuotaInkLevel(item.ink, null);
           item.periodCard?.style.removeProperty("--kimi-period-used");
@@ -836,10 +839,17 @@
       item.target.textContent = "还需 " + (days ? days + "天 " : "") + hours + "小时 " + minutes + "分 " + seconds + "秒";
       if (item.timeBar) {
         const expected = 100 - Math.min(100, secondsLeft / item.timeBar.max * 100);
-        const paceLabel = "匀速参考已用 " + number(expected, 2) + "%";
+        const display = "参考已用 " + number(expected, 2) + "%";
+        const paceLabel = "匀速" + display;
         item.ink.style.setProperty("--quota-pace", expected + "%");
-        item.ink.classList.add("quota-ink-paced");
-        item.ink.title = paceLabel;
+        if (item.pace.hidden || item.pace.textContent !== display) {
+          item.pace.textContent = display;
+          item.ink.title = paceLabel;
+        }
+        if (item.pace.hidden) {
+          item.pace.hidden = false;
+          item.ink.classList.add("quota-ink-paced");
+        }
         item.timeBar.setAttribute("aria-valuetext", item.target.textContent + "，" + paceLabel);
       }
     });
@@ -1021,7 +1031,16 @@
     if (kimi && window.fetched_at) row.append(node("p", (retained || window.status === "stale" ? "上次更新于 " : "更新于 ") + date(window.fetched_at), "kimi-quota-read-at"));
     row.append(clock);
     const timeBar = kimi && Number.isFinite(reset) ? appendKimiTimeBar(row, window, monthly, duration) : null;
-    quotaRows.push({ target: clock, reset, summary, ink, timeBar, periodCard: nested ? row : null,
+    let pace;
+    if (timeBar) {
+      const timing = node("div", undefined, "kimi-quota-timing");
+      pace = node("span", undefined, "kimi-quota-reference");
+      pace.hidden = true;
+      clock.replaceWith(timing);
+      timing.append(clock, pace);
+      ink.classList.add("kimi-quota-pace-track");
+    }
+    quotaRows.push({ target: clock, reset, summary, ink, timeBar, pace, periodCard: nested ? row : null,
       periodState: retained && monthHistory ? null : periodState, expiredSummary });
     group.append(row);
     return row;
@@ -1301,7 +1320,7 @@
     }
     if (cards.childElementCount) {
       if (isKimi && cards.querySelector(".kimi-time-scale")) {
-        quotaSection.append(node("p", "额度条和周期底色表示已用比例，竖线是匀速消耗的参考已用量，月按 31 天估算。外层账号底色综合月、周余量和距重置的时间。", "fine-print kimi-quota-legend"));
+        quotaSection.append(node("p", "额度条和周期底色表示已用比例，亮色刻度是匀速消耗的参考已用量，月按 31 天估算。外层账号底色综合月、周余量和距重置的时间。", "fine-print kimi-quota-legend"));
       }
       quotaSection.append(cards);
     }

@@ -40,11 +40,17 @@ html[data-live] .ledger>h2:not(:first-child) { margin-top:28px; }
 .quota-ink[data-ink-level="100"] .quota-ink-fill { clip-path:none; mask-image:none; }
 .quota-ink[data-ink-level="100"] .quota-ink-fill::after { display:none; }
 .quota-ink[data-ink-level="unknown"] { background:none; border-block-end:1px dashed color-mix(in srgb,var(--chart) 36%,transparent); }
+.kimi-quota-pace-track {
+  --kimi-pace-light:#fff4ce; --kimi-pace-outline:#23332e;
+  overflow:visible; height:15px; margin-block:11px 8px;
+}
+.kimi-quota-pace-track>.quota-ink-fill { border-radius:inherit; }
 .quota-ink-paced::after {
-  content:""; position:absolute; z-index:1; inset-block:0;
-  inset-inline-start:clamp(2px,var(--quota-pace),calc(100% - 2px));
-  width:2px; transform:translateX(-50%);
-  background:var(--surface); box-shadow:0 0 0 1px var(--ink);
+  content:""; position:absolute; z-index:1; inset-block:-4px;
+  inset-inline-start:clamp(3px,var(--quota-pace),calc(100% - 3px));
+  width:3px; transform:translateX(-50%); border-radius:2px;
+  background:var(--kimi-pace-light);
+  box-shadow:0 0 0 1px var(--kimi-pace-outline),0 0 5px color-mix(in srgb,var(--kimi-pace-light) 70%,transparent);
 }
 .quota-ink-wallet { background:color-mix(in srgb,var(--gold) 35%,var(--surface)); }
 .live-quota-window .quota-wallet-key { margin-top:2px; }
@@ -59,6 +65,12 @@ html[data-live] .ledger>h2:not(:first-child) { margin-top:28px; }
   to { transform:translate(-3px,1px) skewX(8deg); opacity:.94; }
 }
 .live-countdown { color:var(--accent); font-variant-numeric:tabular-nums; }
+.kimi-quota-timing { display:flex; align-items:baseline; flex-wrap:wrap; gap:4px 10px; margin-top:7px; grid-column:1/-1; }
+.kimi-quota-timing>.live-countdown { margin:0; }
+.kimi-quota-reference {
+  padding:1px 6px; border:1px solid var(--line); border-radius:4px;
+  background:var(--surface); color:var(--ink); font-size:11px; font-variant-numeric:tabular-nums; white-space:nowrap;
+}
 .kimi-time-scale { display:flex; align-items:center; gap:8px; grid-column:1/-1; margin-top:5px; color:var(--muted); font-size:11px; }
 .kimi-time-scale progress { flex:1; min-width:0; height:4px; appearance:none; border:0; border-radius:2px; overflow:hidden; }
 .kimi-time-scale progress::-webkit-progress-bar { background:color-mix(in srgb,var(--gold) 18%,var(--surface)); }

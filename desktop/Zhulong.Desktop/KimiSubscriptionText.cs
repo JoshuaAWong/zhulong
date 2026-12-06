@@ -45,7 +45,7 @@ internal static class KimiSubscriptionText
               if(text.search(heading)===0) labels[key].add(el);
           }
           function uncovered(el) {
-            if(dialogs.some(d=>!d.contains(el) && !notice?.contains(d)) || el.closest('[aria-busy="true"]')) return false;
+            if(dialogs.some(d=>!d.contains(el) && !notice?.contains(d))) return false;
             const r=el.getBoundingClientRect();
             if(r.right<=0 || r.bottom<=0 || r.left>=innerWidth || r.top>=innerHeight) return true;
             const hit=document.elementFromPoint((Math.max(0,r.left)+Math.min(innerWidth,r.right))/2,(Math.max(0,r.top)+Math.min(innerHeight,r.bottom))/2);
@@ -73,6 +73,8 @@ internal static class KimiSubscriptionText
           for(const [key,els] of Object.entries(labels)) {
             if(els.size!==1) continue;
             const el=[...els][0];
+            // 分区加载中时跳过该分区，其余分区继续检查。
+            if(el.closest('[aria-busy="true"]')) continue;
             if(!uncovered(el)) return unavailable;
             const data=section(key,el);
             if(data){result[key]=data;found=true;}

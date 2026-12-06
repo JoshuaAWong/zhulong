@@ -110,6 +110,7 @@ internal sealed partial class KimiSubscriptionPages(string dataDirectory)
         var result = new TaskCompletionSource<KimiSubscriptionReading>(TaskCreationOptions.RunContinuationsAsynchronously);
         var check = new Button { Content = "确认账号并关联", Padding = new Thickness(12, 5, 12, 5), IsEnabled = false };
         var hint = new TextBlock { VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap };
+        KimiSubscriptionReading? lastStableReading = null;
         try
         {
             if (interactive)
@@ -151,7 +152,7 @@ internal sealed partial class KimiSubscriptionPages(string dataDirectory)
             {
                 // 官网额度可在图片等资源加载结束前就绪；从导航开始核验当前页面和稳定读数。
                 KimiSubscriptionReading? previous = null;
-                long? firstData = null;
+                long? firstStableMonth = null;
                 while (true)
                 {
                     ct.ThrowIfCancellationRequested();
@@ -159,10 +160,19 @@ internal sealed partial class KimiSubscriptionPages(string dataDirectory)
                     if (reading.State == "login_required") return reading;
                     if (reading.State == "ok")
                     {
-                        firstData ??= Stopwatch.GetTimestamp();
-                        // 独立分区可能稍后才渲染；只有部分读数时留出短暂补齐时间。
-                        if (reading == previous && (reading.IsComplete(DateTimeOffset.Now) ||
-                            Stopwatch.GetElapsedTime(firstData.Value) >= TimeSpan.FromSeconds(3))) return reading;
+                        var now = DateTimeOffset.UtcNow;
+                        var stableMonth = HasMonth(reading, now) && previous?.State == "ok" &&
+                            previous.UsedPercent == reading.UsedPercent && previous.ResetsAt == reading.ResetsAt;
+                        // 短窗口先就绪时仍等月额度。短窗口变动不影响同一月额度的确认。
+                        if (stableMonth)
+                        {
+                            lastStableReading = reading;
+                            firstStableMonth ??= Stopwatch.GetTimestamp();
+                            if (reading == previous && reading.IsComplete(now) ||
+                                Stopwatch.GetElapsedTime(firstStableMonth.Value) >= TimeSpan.FromSeconds(3)) return reading;
+                        }
+                        else if (reading == previous && !HasMonth(lastStableReading, now))
+                            lastStableReading = reading;
                     }
                     previous = reading;
                     await Task.Delay(850, ct);
@@ -190,7 +200,9 @@ internal sealed partial class KimiSubscriptionPages(string dataDirectory)
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested)
         {
-            return new(interactive ? "not_confirmed" : closed || removed.Contains(id) ? "unavailable" : "timeout");
+            if (interactive) return new("not_confirmed");
+            if (closed || removed.Contains(id)) return new("unavailable");
+            return lastStableReading ?? new("timeout");
         }
         catch (Exception error) when (IsPageError(error)) { return new("unavailable"); }
         finally
@@ -200,6 +212,9 @@ internal sealed partial class KimiSubscriptionPages(string dataDirectory)
             session.Finished.TrySetResult();
         }
     }
+
+    static bool HasMonth(KimiSubscriptionReading? reading, DateTimeOffset now) =>
+        reading is { UsedPercent: >= 0 and <= 100, ResetsAt: { } reset } && reset > now;
 
     static bool IsPageError(Exception error) => error is IOException or UnauthorizedAccessException or COMException or
         InvalidOperationException or JsonException or NotSupportedException;
