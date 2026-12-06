@@ -47,6 +47,7 @@
   let deferredUsageText = null;
   let health = null, eventHours = 24, actionBusy = false;
   let quotaRows = [], chartCleanup = null;
+  const kimiAccountTones = [];
   function clearChartHover() { chartCleanup?.(); chartCleanup = null; }
   const number = (value, digits = 1) => Number.isFinite(value) ? value.toLocaleString("zh-CN", { maximumFractionDigits: digits }) : "—";
   const percentText = value => Number.isFinite(value) ? number(value) + "%" : "未知";
@@ -125,6 +126,7 @@
     KimiCard.openWindow(bridge, quotaSection, usageStatus, value => {
       quotaInkObserver.disconnect();
       quotaRows = [];
+      kimiAccountTones.length = 0;
       renderProviderUsage(value?.provider_reports?.find(provider => provider.tool === "kimi"));
     }, countdown, request, message => {
       if (message?.kind === "init") token = message.token;
@@ -838,6 +840,18 @@
         item.timeBar.setAttribute("aria-valuetext", item.target.textContent + "，" + paceLabel);
       }
     });
+    for (const { card, periods } of kimiAccountTones) {
+      let depth = "";
+      if (periods.every(period => period.reset > now)) {
+        const scores = periods.map(period => period.remaining * Math.max(0, 1 - (period.reset - now) / period.duration));
+        const score = (scores[0] + scores[1]) / 2;
+        depth = Math.round(score * 1000) / 10 + "%";
+      }
+      if (card.style.getPropertyValue("--kimi-account-depth") === depth) continue;
+      card.classList.toggle("kimi-account-toned", Boolean(depth));
+      if (depth) card.style.setProperty("--kimi-account-depth", depth);
+      else card.style.removeProperty("--kimi-account-depth");
+    }
   }
 
   function setQuotaInkLevel(track, remaining) {
@@ -878,7 +892,7 @@
     const wrapper = value && Object.hasOwn(value, "report") ? value : null;
     quotaInkObserver.disconnect();
     previousInkLevels = new Map([...quotaSection.querySelectorAll("[data-quota-key]")].map(ink => [ink.dataset.quotaKey, ink.dataset.inkLevel]));
-    usage = value; quotaRows = [];
+    usage = value; quotaRows = []; kimiAccountTones.length = 0;
     const walletOnly = selectedTool === "deepseek";
     refreshButton.hidden = usageSummary.hidden = usageLayout.hidden = walletOnly;
     tokenUnitLabel.hidden = walletOnly;
@@ -928,9 +942,13 @@
     if (account?.fetched_at) container.append(node("p", "Codex 官方接口 · 更新于 " + date(account.fetched_at), "fine-print"));
     if (account?.state === "stale") container.append(node("p", "当前显示上次成功读取的账户用量。", "fine-print"));
   }
-  function appendKimiTimeBar(row, window, monthly, duration) {
+  function kimiWindowMinutes(window) {
     // 月度响应只有截止时间，固定天数刻度仅用于比较剩余时间。
-    const minutes = monthly ? 31 * 1440 : window.window_minutes ?? ({ limit5h: 300, limit7d: 10080 })[window.name];
+    return window.name === "monthTotal" || window.name === "monthCode" ? 31 * 1440
+      : window.window_minutes ?? ({ limit5h: 300, limit7d: 10080 })[window.name];
+  }
+  function appendKimiTimeBar(row, window, monthly, duration) {
+    const minutes = kimiWindowMinutes(window);
     if (!(Number.isFinite(minutes) && minutes > 0)) return null;
     const scale = monthly ? "31 天参考刻度" : minutes === 300 ? "5 小时周期" : minutes === 10080 ? "7 天周期" : minutes + " 分钟周期";
     const track = node("progress"), line = node("div", undefined, "kimi-time-scale");
@@ -1015,6 +1033,41 @@
     windows.forEach((window, index) => {
       if (!ordered.includes(window)) quotaWindow(card, window, JSON.stringify(["kimi", account.id, window.name || index]));
     });
+    // 月、周均有完整且新鲜的读数才比较账号，历史值和五小时窗口不参与。
+    const periods = ordered.filter(window => ["monthTotal", "limit7d"].includes(window.name) &&
+      window.status === "fresh" && !window.retained && Number.isFinite(window.remaining_percent))
+      .map(window => ({ remaining: window.remaining_percent / 100, reset: Date.parse(window.resets_at), duration: kimiWindowMinutes(window) * 60_000 }));
+    if (periods.length === 2 && periods.every(period => Number.isFinite(period.reset) &&
+        Number.isFinite(period.duration) && period.duration > 0 && period.remaining >= 0 && period.remaining <= 1)) {
+      kimiAccountTones.push({ card, periods });
+    }
+  }
+  function groupLocalCodexQuotas(snapshots) {
+    const ordered = snapshots.map(snapshot => ({ snapshot, time: Date.parse(snapshot.observed_at) }))
+      .sort((a, b) => (b.time || 0) - (a.time || 0));
+    const groups = [], byPeriod = new Map();
+    for (const { snapshot, time } of ordered) {
+      const windows = [snapshot.primary, snapshot.secondary];
+      const pattern = windows.map(window => {
+        if (!window) return null;
+        const reset = Date.parse(window.resets_at);
+        return window.name && Number.isSafeInteger(window.window_minutes) && window.window_minutes > 0 && Number.isFinite(reset)
+          ? [window.name, window.window_minutes, reset] : null;
+      });
+      // 本地日志不包含可确认的账号，只有周期信息齐全时才折叠同样的显示组。
+      const known = snapshot.limit_id && snapshot.plan_type && Number.isFinite(time) &&
+        windows.some(Boolean) && windows.every((window, index) => !window || pattern[index] !== null);
+      const key = known ? JSON.stringify([snapshot.limit_id, snapshot.limit_name || null, snapshot.plan_type, ...pattern]) : null;
+      const existing = byPeriod.get(key);
+      if (existing) {
+        existing.count++;
+      } else {
+        const group = { snapshot, count: 1 };
+        groups.push(group);
+        if (key !== null) byPeriod.set(key, group);
+      }
+    }
+    return groups;
   }
   function renderQuota(account, snapshots) {
     quotaSection.replaceChildren(node("h2", "套餐额度与重置"));
@@ -1041,9 +1094,11 @@
       quotaSection.append(node("p", "本机也尚无额度快照。重置时间未知。", "fine-print"));
       return;
     }
-    for (const snapshot of snapshots.slice(0, 5)) {
+    for (const { snapshot, count } of groupLocalCodexQuotas(snapshots).slice(0, 5)) {
       const group = node("article", undefined, "live-quota-group");
-      group.append(node("h3", snapshot.limit_id || "Codex"), node("p", "本机日志快照 · " + date(snapshot.observed_at) + " · 账户未确认", "fine-print"));
+      const details = ["本机日志快照", date(snapshot.observed_at), "账户未确认"];
+      if (count > 1) details.push("同周期 " + count + " 条快照");
+      group.append(node("h3", snapshot.limit_name || snapshot.limit_id || "Codex"), node("p", details.join(" · "), "fine-print"));
       [snapshot.primary, snapshot.secondary].filter(Boolean).forEach(window => quotaWindow(group, window));
       quotaSection.append(group);
     }
@@ -1242,7 +1297,7 @@
     }
     if (cards.childElementCount) {
       if (isKimi && cards.querySelector(".kimi-time-scale")) {
-        quotaSection.append(node("p", "额度条刻度表示按时间匀速消耗时的参考剩余，月周期以 31 天估算。", "fine-print kimi-quota-legend"));
+        quotaSection.append(node("p", "额度条刻度表示匀速消耗的参考剩余，月按 31 天估算。卡片深浅综合月、周余量和距重置的时间，余量多、越近重置就越深。", "fine-print kimi-quota-legend"));
       }
       quotaSection.append(cards);
     }

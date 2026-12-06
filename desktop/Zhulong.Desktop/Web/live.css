@@ -370,6 +370,16 @@ html[data-live] .token-breakdown h3 { margin-top:18px; font-size:14px; }
 .live-token-amount { font-variant-numeric:tabular-nums; }
 .provider-account-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr)); gap:12px; margin-top:10px; }
 .provider-account { min-width:0; padding:11px 13px; border:1px solid var(--line); border-radius:14px; }
+.provider-account.kimi-account-toned {
+  --kimi-card-ink:var(--chart);
+  --kimi-card-wash:calc(var(--kimi-account-depth) * .22);
+  --kimi-card-surface:color-mix(in srgb,var(--kimi-card-ink) var(--kimi-card-wash),var(--surface));
+  background-color:var(--kimi-card-surface);
+  border-color:color-mix(in srgb,var(--chart) calc(var(--kimi-account-depth) * .48),var(--line));
+}
+[data-theme="dark"] .provider-account.kimi-account-toned { --kimi-card-ink:#01180d; --kimi-card-wash:calc(var(--kimi-account-depth) * .78); }
+.kimi-account-toned :is(.fine-print,.kimi-time-scale,.kimi-quota-read-at) { color:color-mix(in srgb,var(--ink) 38%,var(--muted)); }
+.kimi-account-toned .kimi-quota-period-head h4 { color:color-mix(in srgb,var(--ink) 45%,var(--kimi-period-tone)); }
 .provider-account-head { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:4px 10px; }
 .provider-account-head h3 { font-size:15px; }
 .provider-account-actions { display:flex; flex-wrap:wrap; align-items:center; gap:4px 12px; }
@@ -384,7 +394,7 @@ html[data-live] .token-breakdown h3 { margin-top:18px; font-size:14px; }
   border:1px solid color-mix(in srgb,var(--kimi-period-tone) 24%,var(--line));
   border-inline-start:3px solid var(--kimi-period-tone);
   border-radius:10px;
-  background:color-mix(in srgb,var(--kimi-period-tone) 8%,var(--surface));
+  background:color-mix(in srgb,var(--kimi-period-tone) 8%,var(--kimi-card-surface,var(--surface)));
 }
 .kimi-quota-nest .live-quota-window[data-kimi-period="limit7d"] { --kimi-period-tone:var(--kimi-week-tone); }
 .kimi-quota-nest .live-quota-window[data-kimi-period="limit5h"] { --kimi-period-tone:var(--gold); }
