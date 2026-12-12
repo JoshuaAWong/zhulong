@@ -41,7 +41,7 @@
 
   const pending = new Map(), histories = new Map();
   let token = null, sequence = 0, refreshTimer = null, quotaTimer = null;
-  let latest = null, liveReadout = null, usage = null, lastUsageRead = 0, refreshing = false, usageBusy = false;
+  let latest = null, liveReadout = null, usage = null, lastUsageRead = 0, usageBusy = false;
   let usagePushVersion = 0, backgroundKimi = null;
   let kimiRefreshProgress = "";
   let deferredUsageText = null;
@@ -84,9 +84,8 @@
     const behindPush = item.api === "usage" && backgroundKimi && item.backgroundKimi !== backgroundKimi && kimiProvider(result);
     item.resolve(behindPush ? mergeKimiProvider(result, backgroundKimi) : result);
   }
-  function cancelPending(keepKimiRefresh = false) {
+  function cancelPending() {
     for (const [id, item] of pending) {
-      if (keepKimiRefresh && item.api === "refresh-kimi-account") continue;
       clearTimeout(item.timer); item.reject(new Error("页面已暂停")); pending.delete(id);
     }
   }
@@ -136,19 +135,19 @@
     });
     return;
   }
-  let hostVisible = true;
+  let hostVisible = true, activePage = null, refreshVersion = 0, refreshingVersion = null, historyVersion = 0;
+  const panelVisible = () => hostVisible && !document.hidden;
   function applyKimiProvider(kimi) {
     if (kimi) applyUsage(mergeKimiProvider({ report: null, ...usage }, kimi));
   }
   const pollKimi = KimiCard.quotaPolling(request, value => applyKimiProvider(kimiProvider(value)),
     error => { usageStatus.textContent = "Kimi 额度更新失败：" + error.message; }, true);
   function kimiPanelVisible() {
-    return nativeBridge && token && hostVisible && !document.hidden && selectedTool === "kimi" && !$("#usage").hidden;
+    return nativeBridge && token && panelVisible() && selectedTool === "kimi" && !$("#usage").hidden;
   }
   function syncKimiPolling(restart = false) {
     pollKimi(Boolean(kimiPanelVisible()), restart);
   }
-  new MutationObserver(() => syncKimiPolling()).observe($("#usage"), { attributes: true, attributeFilter: ["hidden"] });
   function status(value) { text(".sample-time", value); $(".sample-time").title = value; }
   let sentTheme;
   function syncWindowTheme() {
@@ -244,7 +243,7 @@
     currentMetric = moreMetrics.value;
     if (currentMetric === desktopFrameGap) { currentRange = "1h"; markButtons("[data-range]", "range", currentRange); }
     markButtons("[data-metric]", "metric", currentMetric); renderChart();
-    readHistory().catch(error => status("历史读取失败：" + error.message));
+    readHistory();
   });
   const rankGroup = $(".ranking [data-rank]").parentElement;
   rankGroup.querySelector("[data-rank='memory']").textContent = "提交";
@@ -507,9 +506,21 @@
     bindChartHover(svg, box, hoverPoints, description);
   };
   async function readHistory() {
+    if (activePage !== "overview" || !panelVisible()) return;
     const metric = currentMetric, range = currentRange;
-    const result = await request("history", { metric, hours: historyHours[range] });
-    histories.set(metric + ":" + range, result?.points || []); renderChart();
+    const version = ++historyVersion, panelVersion = refreshVersion;
+    const current = () => version === historyVersion && panelVersion === refreshVersion && panelVisible() &&
+      metric === currentMetric && range === currentRange;
+    try {
+      const result = await request("history", { metric, hours: historyHours[range] });
+      if (!current()) return;
+      histories.set(metric + ":" + range, result?.points || []); renderChart();
+    } catch (error) {
+      if (current()) {
+        renderChart();
+        status("历史读取失败：" + error.message);
+      }
+    }
   }
   function updateReadoutNumbers() {
     const sample = newestReadout();
@@ -520,7 +531,7 @@
   function applyLiveReadout(value) {
     if (!Number.isFinite(Date.parse(value?.timestamp)) || (liveReadout && Date.parse(value.timestamp) < Date.parse(liveReadout.timestamp))) return;
     liveReadout = value;
-    if (document.hidden || $("#overview").hidden) return;
+    if (!panelVisible() || $("#overview").hidden) return;
     updateReadoutNumbers();
     if (currentMetric === "cpu" || currentMetric === "physical") {
       const item = describeMetric(currentMetric);
@@ -568,7 +579,7 @@
       button.title = metricsByName[key][1] + "，采样于 " + date(sampledAt(metric(key)));
     }
     renderDeviceTemperatures();
-    renderProcesses(); refreshGrowthDetail(); renderChart(); syncUnifiedMotion();
+    renderProcesses(); refreshGrowthDetail(); syncUnifiedMotion();
     status(value?.timestamp ? (stale ? "旧采样 " : "采样于 ") + date(value.timestamp) : "等待首次采样");
   }
   const metricStrip = node("section", undefined, "live-metric-strip");
@@ -595,10 +606,9 @@
     }));
   }
 
-  let thermalSnapshot = null, thermalRequest = null;
+  let thermalSnapshot = null;
   const thermalScaleC = 120;
-  const showingTemperatures = () => !document.hidden && !$("#temperatures").hidden;
-  function renderTemperaturePage(snapshot) {
+  function renderTemperaturePage(snapshot, loading = false) {
     const metrics = snapshot?.metrics || {};
     const entries = Object.entries(metrics);
     let validCount = 0, hotCount = 0;
@@ -638,14 +648,8 @@
       const generic = /^Temperature #(\d+)$/i.exec(name);
       return card(generic ? "温度探头 " + generic[1] : name || chip, item, generic ? chip + " · 位置未标定" : name ? chip : "");
     }) : [node("p", metrics.board_status_temp_c?.state === "timeout" ? "主板探头读取超时" :
-      thermalRequest && !thermalSnapshot ? "正在读取主板探头…" : "尚无可用的主板探头读数", "thermal-empty")]));
+      loading ? "正在读取主板探头…" : "尚无可用的主板探头读数", "thermal-empty")]));
     text("#thermalSummary", validCount ? validCount + " 个有效测点 · " + (hotCount ? hotCount + " 个高温" : "当前无高温") : "暂无有效温度读数");
-  }
-  function temperatureSnapshot() {
-    if (!thermalRequest) thermalRequest = request("snapshot", { metric:"temperatures" })
-      .then(value => { thermalSnapshot = value; if (showingTemperatures()) renderTemperaturePage(value); return value; })
-      .finally(() => { thermalRequest = null; });
-    return thermalRequest;
   }
   const healthNode = node("p", "后台状态待同步", "live-runtime-health");
   healthNode.setAttribute("role", "status");
@@ -685,7 +689,7 @@
   limitsPanel.addEventListener("toggle", renderLimits);
   function applyHealth(value) {
     health = value;
-    renderLimits();
+    if (activePage === "events") renderLimits();
     if (!value) { healthNode.textContent = "后台状态待同步"; return; }
     const failures = Array.isArray(value.failures) ? value.failures : value.failures && typeof value.failures === "object" ? Object.entries(value.failures).map(([key, failure]) => key + "：" + (failure?.message || failure?.error || failure)) : value.failures ? [String(value.failures)] : [];
     healthNode.textContent = "自动处置" + (value.paused ? "已暂停" : "未暂停") + "；临时静音" + (value.muted ? "生效" : "未启用") + "；采样周期 " + number(value.sampleSeconds, 0) + " 秒" + (failures.length ? "；有 " + failures.length + " 项异常" : "");
@@ -732,15 +736,22 @@
     const button = node("button", label, "text-button"); button.dataset.eventHours = hours; button.setAttribute("aria-pressed", String(hours === eventHours));
     button.addEventListener("click", async () => {
       eventHours = hours; markButtons("[data-event-hours]", "eventHours", String(hours));
-      try { applyEvents(await request("events", { hours })); } catch (error) { status("事件读取失败：" + error.message); }
+      const version = refreshVersion;
+      try {
+        const value = await request("events", { hours });
+        if (version === refreshVersion && panelVisible() && hours === eventHours) applyEvents(value);
+      } catch (error) { if (version === refreshVersion && panelVisible()) status("事件读取失败：" + error.message); }
     }); eventRanges.append(button);
   });
   $(".event-toolbar").prepend(eventRanges);
   const errorFilter = node("button", "异常"); errorFilter.dataset.filter = "error"; errorFilter.setAttribute("aria-pressed", "false");
   $(".event-toolbar [data-filter]").parentElement.append(errorFilter);
-  function applyEvents(value) {
-    events.splice(0, events.length, ...(value?.events || [])); renderEvents($("[data-filter].active")?.dataset.filter || "all");
-    text(".tab-count", String(events.length)); text(".notes .section-subtitle", "提醒、操作与结果分别留档");
+  function applyEvents(value, page = activePage) {
+    events.splice(0, events.length, ...(value?.events || []));
+    text(".tab-count", String(events.length));
+    if (page === "events") renderEvents($("[data-filter].active")?.dataset.filter || "all");
+    if (page !== "overview") return;
+    text(".notes .section-subtitle", "提醒、操作与结果分别留档");
     const notice = $(".notice"); notice.replaceChildren();
     if (events.length) { notice.append(node("time", date(events[0].timestamp)), node("h3", events[0].title), node("p", events[0].text)); }
     else notice.append(node("h3", "暂无观察事件"), node("p", "新版开始运行后在此积累记录。"));
@@ -783,13 +794,68 @@
   tokenUnitLabel.append(tokenUnitPicker);
   const toolPicker = node("div", undefined, "usage-tool-picker");
   toolPicker.setAttribute("role", "group");
-  toolPicker.setAttribute("aria-label", "AI 工具");
-  for (const [tool, label] of Object.entries(toolNames)) {
-    const button = node("button", label, "text-button");
+  toolPicker.setAttribute("aria-label", "AI 工具，可拖动排序");
+  const toolOrderKey = "zhulong-ai-tool-order";
+  const defaultTools = Object.keys(toolNames);
+  let savedTools = [];
+  try {
+    const order = JSON.parse(localStorage.getItem(toolOrderKey));
+    if (Array.isArray(order)) savedTools = order.filter(tool => defaultTools.includes(tool));
+  } catch { /* 存储不可用时沿用默认顺序。 */ }
+  function moveTool(button, target) {
+    if (!target || button === target) return;
+    const order = [...toolPicker.children];
+    if (order.indexOf(button) < order.indexOf(target)) target.after(button);
+    else target.before(button);
+    try { localStorage.setItem(toolOrderKey, JSON.stringify([...toolPicker.children].map(tab => tab.dataset.usageTool))); }
+    catch { /* 存储不可用时保留本次排序。 */ }
+  }
+  let draggedTool = null;
+  let dropTarget = null;
+  function markDropTarget(target) {
+    if (dropTarget === target) return;
+    dropTarget?.classList.remove("is-drop-target");
+    dropTarget = target;
+    dropTarget?.classList.add("is-drop-target");
+  }
+  for (const tool of new Set([...savedTools, ...defaultTools])) {
+    const button = node("button", toolNames[tool], "text-button");
     button.dataset.usageTool = tool;
+    button.draggable = true;
+    button.title = "拖动排序，或按 Shift + 左右方向键";
+    button.setAttribute("aria-keyshortcuts", "Shift+ArrowLeft Shift+ArrowRight");
     button.addEventListener("click", () => { selectedTool = tool; applyUsage(usage); syncKimiPolling(); });
+    button.addEventListener("keydown", event => {
+      if (!event.shiftKey || (event.key !== "ArrowLeft" && event.key !== "ArrowRight")) return;
+      event.preventDefault();
+      moveTool(button, event.key === "ArrowLeft" ? button.previousElementSibling : button.nextElementSibling);
+      button.focus({ preventScroll: true });
+    });
     toolPicker.append(button);
   }
+  toolPicker.addEventListener("dragstart", event => {
+    draggedTool = event.target.closest("[data-usage-tool]");
+    if (!draggedTool) return;
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData("text/plain", draggedTool.dataset.usageTool);
+  });
+  toolPicker.addEventListener("dragover", event => {
+    const target = event.target.closest("[data-usage-tool]");
+    markDropTarget(draggedTool && target !== draggedTool ? target : null);
+    if (!dropTarget) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "move";
+  });
+  toolPicker.addEventListener("dragleave", event => {
+    if (!toolPicker.contains(event.relatedTarget)) markDropTarget(null);
+  });
+  toolPicker.addEventListener("drop", event => {
+    if (!draggedTool) return;
+    event.preventDefault();
+    moveTool(draggedTool, event.target.closest("[data-usage-tool]"));
+    markDropTarget(null);
+  });
+  toolPicker.addEventListener("dragend", () => { draggedTool = null; markDropTarget(null); });
   const refreshButton = node("button", "刷新本机记录", "text-button live-refresh");
   const accountButton = node("button", "更新账户用量与额度", "text-button live-refresh");
   const usageHeading = $("#usage .page-title>div");
@@ -1375,14 +1441,14 @@
     }
   }
   function displayUsage(value, message = "") {
-    if (document.hidden) { usage = value; deferredUsageText = message; return; }
+    if (!panelVisible() || $("#usage").hidden) { usage = value; deferredUsageText = message; return; }
     deferredUsageText = null;
     applyUsage(value);
     if (message) usageStatus.textContent = message;
   }
   function setUsageBusy(value) {
     usageBusy = value;
-    if (document.hidden) return;
+    if (!panelVisible() || $("#usage").hidden) return;
     refreshButton.disabled = accountButton.disabled = value;
     all("[data-provider-refresh]").forEach(button => button.disabled = value);
   }
@@ -1396,7 +1462,7 @@
       const value = await request(api, parameters);
       // 本机绑定变更已推送时，先前发起的读取可能仍带着旧的账号列表。
       if (pushVersion === usagePushVersion) {
-        applyUsage(value);
+        displayUsage(value);
         lastUsageRead = Date.now();
       }
     } catch (error) {
@@ -1407,63 +1473,73 @@
   refreshButton.addEventListener("click", () => readUsage("refresh-usage"));
   accountButton.addEventListener("click", () => readUsage("refresh-codex-account"));
   async function refresh() {
-    if (!token || document.hidden || refreshing) return;
-    refreshing = true;
-    const hours = eventHours;
+    if (!activePage || !panelVisible() || refreshingVersion === refreshVersion) return;
+    const page = activePage, version = refreshVersion, hours = eventHours;
+    const current = () => version === refreshVersion && panelVisible();
+    refreshingVersion = version;
     try {
-      if (showingTemperatures()) renderTemperaturePage(thermalSnapshot || latest);
-      const values = await Promise.allSettled([showingTemperatures() ? temperatureSnapshot() : request("snapshot"), request("events", { hours }), request("actions"), request("health")]);
-      if (document.hidden) return;
-      if (values[3].status === "fulfilled") applyHealth(values[3].value);
-      if (values[1].status === "fulfilled" && hours === eventHours) applyEvents(values[1].value);
-      if (values[2].status === "fulfilled") applyActions(values[2].value);
-      if (values[0].status === "fulfilled") applySnapshot(values[0].value);
-      else {
-        renderCommitVerdict();
-        if (currentRank === "growth" && growthStale()) { renderProcesses(); refreshGrowthDetail(); }
+      const queries = [[request("health"), applyHealth]];
+      if (page === "overview" || page === "events")
+        queries.push([request("events", { hours }), value => { if (hours === eventHours) applyEvents(value); }]);
+      if (page === "overview") queries.push([request("actions"), applyActions], [request("snapshot"), applySnapshot]);
+      if (page === "temperatures") {
+        const temperatures = request("snapshot", { metric: "temperatures" }).catch(error => {
+          if (current()) renderTemperaturePage(thermalSnapshot || latest);
+          throw error;
+        });
+        queries.push([temperatures, value => { thermalSnapshot = value; renderTemperaturePage(value); }]);
       }
-      const failed = values.filter(value => value.status === "rejected");
+      const results = await Promise.allSettled(queries.map(([reading]) => reading));
+      if (!current()) return;
+      results.forEach((result, index) => {
+        if (result.status === "fulfilled") queries[index][1](result.value);
+      });
+      const failed = results.filter(value => value.status === "rejected");
       if (failed.length) status("部分读取未完成：" + failed.map(value => value.reason.message).join("；"));
-      await readHistory();
-      if (cardOnly || !$("#usage").hidden) {
+      if (page === "usage") {
         if (!lastUsageRead || Date.now() - lastUsageRead >= 60000) await readUsage();
-      } else if (!$("#overview").hidden) {
-        renderUsageOverview(await request("usage", { metric: "overview" }));
+      } else if (page === "overview") {
+        if (results.at(-1).status === "rejected") {
+          renderCommitVerdict();
+          if (currentRank === "growth" && growthStale()) { renderProcesses(); refreshGrowthDetail(); }
+        }
+        const [, overview] = await Promise.all([readHistory(), request("usage", { metric: "overview" })]);
+        if (current()) renderUsageOverview(overview);
       }
-    } catch (error) { if (!document.hidden) status("读取暂不可用：" + error.message + (latest?.timestamp ? " · 保留 " + date(latest.timestamp) + " 样本" : "")); }
-    finally { refreshing = false; }
+    } catch (error) { if (current()) status("读取暂不可用：" + error.message + (latest?.timestamp ? " · 保留 " + date(latest.timestamp) + " 样本" : "")); }
+    finally { if (refreshingVersion === version) refreshingVersion = null; }
   }
-  function timers() {
+  function syncPanel() {
+    const visible = panelVisible();
+    root.dataset.paused = String(!visible);
+    const page = token && visible ? $(".page:not([hidden])")?.id || null : null;
+    if (page === activePage) return;
+    activePage = page;
+    refreshVersion++;
     clearInterval(refreshTimer); clearInterval(quotaTimer); refreshTimer = quotaTimer = null;
-    if (document.hidden || !token) return;
+    clearChartHover(); syncUnifiedMotion(); syncKimiPolling();
+    if (!page) return;
+    if (page === "overview") updateReadoutNumbers();
+    if (page === "temperatures") renderTemperaturePage(thermalSnapshot || latest, true);
+    if (page === "usage") {
+      if (deferredUsageText !== null) displayUsage(usage, deferredUsageText);
+      setUsageBusy(usageBusy);
+      countdown();
+      quotaTimer = setInterval(countdown, 1000);
+    }
     refreshTimer = setInterval(refresh, 30000);
-    quotaTimer = setInterval(() => { if (!$("#usage").hidden) countdown(); }, 1000);
+    refresh();
   }
   document.addEventListener("click", event => {
     const button = event.target.closest("button");
-    if (button?.dataset.metric || button?.dataset.range) { moreMetrics.value = Object.hasOwn(metricsByName, currentMetric) ? currentMetric : ""; readHistory().catch(error => status("历史读取失败：" + error.message)); }
-    if (button?.dataset.page || button?.dataset.go) {
-      if ((button.dataset.page || button.dataset.go) === "overview") { updateReadoutNumbers(); renderChart(); } else clearChartHover();
-      if ((button.dataset.page || button.dataset.go) === "events") renderLimits();
-      if ((button.dataset.page || button.dataset.go) === "temperatures") {
-        if (token) temperatureSnapshot().catch(error => status("温度读取未完成：" + error.message));
-        renderTemperaturePage(thermalSnapshot || latest);
-      }
-    }
-    if (button?.dataset.page === "usage" || button?.dataset.go === "usage") { countdown(); if (!usage || Date.now() - lastUsageRead >= 60000) readUsage(); }
-  });
-  document.addEventListener("visibilitychange", () => {
-    timers();
-    syncKimiPolling();
-    if (document.hidden) {
-      clearChartHover(); cancelPending(true);
-      if (kimiRefreshProgress && selectedTool === "kimi") deferredUsageText = "";
-    } else {
-      if (deferredUsageText !== null) displayUsage(usage, deferredUsageText);
-      setUsageBusy(usageBusy);
-      updateReadoutNumbers(); renderChart(); refresh();
+    if (button?.dataset.metric || button?.dataset.range) {
+      moreMetrics.value = Object.hasOwn(metricsByName, currentMetric) ? currentMetric : "";
+      readHistory();
     }
   });
+  const pageObserver = new MutationObserver(syncPanel);
+  for (const page of all(".page")) pageObserver.observe(page, { attributes: true, attributeFilter: ["hidden"] });
+  document.addEventListener("visibilitychange", syncPanel);
   window.addEventListener("pagehide", () => { usagePushVersion++; pollKimi(false); clearChartHover(); clearInterval(refreshTimer); clearInterval(quotaTimer); cancelPending(); });
   bridge?.addEventListener("message", event => {
     const message = event.data;
@@ -1475,9 +1551,9 @@
         root.dataset.nativeDrag = String(message.nativeDrag === true);
         if (windowControls) windowControls.hidden = false;
       }
-      sentTheme = null; syncWindowTheme(); timers(); syncKimiPolling(); refresh(); return;
+      sentTheme = null; syncWindowTheme(); syncPanel(); return;
     }
-    if (nativeBridge && message?.kind === "window-state") { setWindowMode(message.state); hostVisible = message.visible !== false; syncKimiPolling(); return; }
+    if (nativeBridge && message?.kind === "window-state") { setWindowMode(message.state); hostVisible = message.visible !== false; syncPanel(); return; }
     if (nativeBridge && message?.kind === "live-readout") { applyLiveReadout(message.value); return; }
     if (nativeBridge && message?.kind === "kimi-quota-updated") {
       if (kimiPanelVisible()) {
@@ -1513,7 +1589,8 @@
   text("#events .event-toolbar h3", "最近记录");
   $(".resource-strip").querySelectorAll("svg").forEach(element => element.remove());
   text("#detailDialog .overline", "观察详情");
-  processes.splice(0); events.splice(0); applyUsage(null); applyEvents(null); applyActions(null); applyHealth(null); applySnapshot(null);
+  processes.splice(0); applyUsage(null); applyEvents(null, "overview"); renderEvents();
+  applyActions(null); applyHealth(null); applySnapshot(null); renderChart();
   status(bridge ? "正在连接新版数据" : "请在烛龙桌面程序中打开");
   bridge?.postMessage({ kind: "ready" });
 })();

@@ -129,6 +129,7 @@ html[data-live] #chartContainer { position:relative; }
 /* 首屏保留总览，列表增长时在对应分区内阅读。 */
 html[data-live] {
   --live-gutter:24px;
+  --live-head-height:62px;
   --live-scroll-thumb:color-mix(in srgb,var(--muted) 53%,var(--surface));
   scrollbar-width:thin;
   scrollbar-color:var(--live-scroll-thumb) var(--surface);
@@ -139,18 +140,30 @@ html[data-live] :is(.ranking,.monitoring,.notes,.process-list,.notice,.live-acti
   scrollbar-color:var(--live-scroll-thumb) var(--surface);
 }
 html[data-live] .app-shell { display:flex; flex-direction:column; padding:0 var(--live-gutter); }
+/* 标题栏和主导航随页面滚动固定在顶部，外观菜单位于导航上方。 */
 html[data-live] .app-head {
-  height:62px;
+  position:sticky;
+  top:0;
+  z-index:2;
+  flex:none;
+  height:var(--live-head-height);
   margin-inline:calc(-1 * var(--live-gutter));
   padding-top:8px;
   padding-inline:var(--live-gutter);
   background:var(--surface);
 }
-/* 菜单展开时让页头越过内容区的同级堆叠层。 */
-html[data-live] .app-head:has(.appearance[open]) { z-index:2; }
 html[data-live] .concept-body,html[data-live] .concept-main { display:flex; flex:1; flex-direction:column; min-height:0; }
 html[data-live] .concept-main { position:relative; }
-html[data-live] .navigation-row { padding:3px 0 6px; gap:16px; }
+html[data-live] .navigation-row {
+  position:sticky;
+  top:var(--live-head-height);
+  z-index:2;
+  flex:none;
+  margin-inline:calc(-1 * var(--live-gutter));
+  padding:3px var(--live-gutter) 6px;
+  gap:16px;
+  background:var(--surface);
+}
 html[data-live] .sample-time { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 html[data-live] .app-footer { margin-top:auto; padding:10px 5px; min-height:40px; }
 html[data-live] .live-runtime-health { margin:0 5px 6px; font-size:11px; }
@@ -376,6 +389,8 @@ html[data-live] .token-breakdown h3 { margin-top:18px; font-size:14px; }
 .usage-tool-picker { display:flex; flex-wrap:wrap; gap:6px; margin-top:9px; }
 .usage-tool-picker button { padding:6px 11px; border-radius:9px; }
 .usage-tool-picker button[aria-pressed="true"] { color:var(--ink); background:var(--wash); }
+.usage-tool-picker button[draggable="true"] { cursor:grab; }
+.usage-tool-picker button.is-drop-target { outline:2px dashed var(--accent); outline-offset:2px; }
 .live-token-unit { display:inline-flex; align-items:center; gap:6px; font-size:11px; color:var(--muted); }
 .live-token-unit select { padding:4px 6px; border:1px solid var(--line); border-radius:8px; color:var(--ink); background:var(--surface); font:inherit; }
 .usage-tool-picker button:focus-visible,.live-token-unit select:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }

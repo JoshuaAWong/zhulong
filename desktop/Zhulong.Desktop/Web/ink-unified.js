@@ -44,7 +44,7 @@ demoSvg.append(demoRotor);
 let demoAnimation = null, dialInView = false, demoInView = false;
 let dialHovered = false, demoHovered = false, activeBloom = null;
 function taijiRate(value, hovered = false) { return (1 + 9 * value / 100) * (hovered ? 3 : 1); }
-function motionAllowed() { return root.dataset.motion === "on" && !reduced.matches && !document.hidden; }
+function motionAllowed() { return root.dataset.motion === "on" && root.dataset.paused !== "true" && !reduced.matches && !document.hidden; }
 function clearBloom() {
   if (!activeBloom) return;
   const previous = activeBloom;
