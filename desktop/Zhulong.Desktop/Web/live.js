@@ -810,7 +810,7 @@
     try { localStorage.setItem(toolOrderKey, JSON.stringify([...toolPicker.children].map(tab => tab.dataset.usageTool))); }
     catch { /* 存储不可用时保留本次排序。 */ }
   }
-  let draggedTool = null;
+  let toolDrag = null, suppressToolClick = false;
   let dropTarget = null;
   function markDropTarget(target) {
     if (dropTarget === target) return;
@@ -821,10 +821,12 @@
   for (const tool of new Set([...savedTools, ...defaultTools])) {
     const button = node("button", toolNames[tool], "text-button");
     button.dataset.usageTool = tool;
-    button.draggable = true;
     button.title = "拖动排序，或按 Shift + 左右方向键";
     button.setAttribute("aria-keyshortcuts", "Shift+ArrowLeft Shift+ArrowRight");
-    button.addEventListener("click", () => { selectedTool = tool; applyUsage(usage); syncKimiPolling(); });
+    button.addEventListener("click", event => {
+      if (suppressToolClick && event.detail) return;
+      selectedTool = tool; applyUsage(usage); syncKimiPolling();
+    });
     button.addEventListener("keydown", event => {
       if (!event.shiftKey || (event.key !== "ArrowLeft" && event.key !== "ArrowRight")) return;
       event.preventDefault();
@@ -833,29 +835,34 @@
     });
     toolPicker.append(button);
   }
-  toolPicker.addEventListener("dragstart", event => {
-    draggedTool = event.target.closest("[data-usage-tool]");
-    if (!draggedTool) return;
-    event.dataTransfer.effectAllowed = "move";
-    event.dataTransfer.setData("text/plain", draggedTool.dataset.usageTool);
+  // WebView2 中原生拖放可能收不到 drop，用指针捕获跟踪到松开。
+  toolPicker.addEventListener("pointerdown", event => {
+    const button = event.target.closest("[data-usage-tool]");
+    if (!button || !event.isPrimary || event.button !== 0) return;
+    suppressToolClick = false;
+    button.setPointerCapture(event.pointerId);
+    toolDrag = { button, id: event.pointerId, x: event.clientX, y: event.clientY };
   });
-  toolPicker.addEventListener("dragover", event => {
-    const target = event.target.closest("[data-usage-tool]");
-    markDropTarget(draggedTool && target !== draggedTool ? target : null);
-    if (!dropTarget) return;
-    event.preventDefault();
-    event.dataTransfer.dropEffect = "move";
-  });
-  toolPicker.addEventListener("dragleave", event => {
-    if (!toolPicker.contains(event.relatedTarget)) markDropTarget(null);
-  });
-  toolPicker.addEventListener("drop", event => {
-    if (!draggedTool) return;
-    event.preventDefault();
-    moveTool(draggedTool, event.target.closest("[data-usage-tool]"));
+  function trackTool(event) {
+    if (toolDrag?.id !== event.pointerId) return;
+    if (Math.hypot(event.clientX - toolDrag.x, event.clientY - toolDrag.y) >= 5) suppressToolClick = true;
+    if (!suppressToolClick) return;
+    const target = document.elementFromPoint(event.clientX, event.clientY)?.closest("[data-usage-tool]");
+    markDropTarget(target !== toolDrag.button && toolPicker.contains(target) ? target : null);
+  }
+  function finishToolDrag(event) {
+    if (toolDrag?.id !== event.pointerId) return;
+    if (event.type === "pointerup") {
+      trackTool(event);
+      moveTool(toolDrag.button, dropTarget);
+    }
+    toolDrag = null;
     markDropTarget(null);
-  });
-  toolPicker.addEventListener("dragend", () => { draggedTool = null; markDropTarget(null); });
+  }
+  toolPicker.addEventListener("pointermove", trackTool);
+  toolPicker.addEventListener("pointerup", finishToolDrag);
+  toolPicker.addEventListener("pointercancel", finishToolDrag);
+  toolPicker.addEventListener("lostpointercapture", finishToolDrag);
   const refreshButton = node("button", "刷新本机记录", "text-button live-refresh");
   const accountButton = node("button", "更新账户用量与额度", "text-button live-refresh");
   const usageHeading = $("#usage .page-title>div");

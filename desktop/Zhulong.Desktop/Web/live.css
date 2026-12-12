@@ -387,9 +387,9 @@ html[data-live] .token-breakdown h3 { margin-top:18px; font-size:14px; }
 .usage-toolbar { display:flex; align-items:center; flex-wrap:wrap; gap:6px 12px; margin-top:7px; }
 .usage-toolbar .live-refresh { margin:0; }
 .usage-tool-picker { display:flex; flex-wrap:wrap; gap:6px; margin-top:9px; }
-.usage-tool-picker button { padding:6px 11px; border-radius:9px; }
+.usage-tool-picker button { padding:6px 11px; border-radius:9px; cursor:grab; touch-action:none; user-select:none; }
 .usage-tool-picker button[aria-pressed="true"] { color:var(--ink); background:var(--wash); }
-.usage-tool-picker button[draggable="true"] { cursor:grab; }
+.usage-tool-picker button:active { cursor:grabbing; }
 .usage-tool-picker button.is-drop-target { outline:2px dashed var(--accent); outline-offset:2px; }
 .live-token-unit { display:inline-flex; align-items:center; gap:6px; font-size:11px; color:var(--muted); }
 .live-token-unit select { padding:4px 6px; border:1px solid var(--line); border-radius:8px; color:var(--ink); background:var(--surface); font:inherit; }
