@@ -464,6 +464,32 @@ public static partial class RuntimeSafetyTests
         check(monitor.Statuses.Single().State == "preexisting" && calls == 2, "已运行目标可以统计但不处置");
         monitor.Observe([], 21, true, Apply);
         check(monitor.Statuses.Single() is { State: "not_running", TotalCommitGb: 0 }, "正常退出后清空当前用量");
+
+        const string helper = "codex-computer-use.exe";
+        var runtime = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            @"OpenAI\Codex\runtimes\cua_node");
+        string Image(string version) => Path.Combine(runtime, version, @"bin\node_modules\@oai\sky\bin\windows", helper);
+        var old = new CommitLimitPolicy(helper, Image("0123456789abcdef"), 0.001, 24);
+        var current = new CommitLimitCandidate(helper, 400, created, Image("ABCDEF0198765432"), gib);
+        settings.CommitLimits = [old];
+        monitor = new CommitLimitMonitor(settings, audit.Add);
+        check(monitor.PolicyPathState(old) == (Directory.Exists(runtime) ? null : "path_missing"),
+            "旧版目录删除后只检查稳定的运行时根目录");
+        var applied = new List<(int, long, string, ulong)>();
+        monitor.Observe([current, current with { Pid = 401, Path = old.ExecutablePath },
+            current with { Pid = 402, Path = Image("0123456789abcdeZ") },
+            current with { Pid = 403, Path = Image(@"fake\0123456789abcdef") },
+            current with { Pid = 404, Path = current.Path!.Replace("cua_node", "cua_fake") },
+            current with { Pid = 405, Path = current.Path!.Replace("@oai", "@xxx") }],
+            30, true, (pid, ticks, image, bytes) => { applied.Add((pid, ticks, image, bytes)); return (null, "degraded:fixture"); });
+        check(applied.SequenceEqual([(400, created, current.Path!, 24UL << 30), (401, created, old.ExecutablePath, 24UL << 30)]) &&
+            monitor.Statuses.Single().States["path_mismatch"] == 4,
+            "Computer Use 新旧版本并行时按实际映像逐个核验 24 GiB，拒绝仿冒目录、版本和后缀");
+        settings.CommitLimits = [old, old with { ExecutablePath = Image("1111111111111111") }];
+        monitor = new CommitLimitMonitor(settings, audit.Add);
+        monitor.Observe([current], 31, true, Apply);
+        check(calls == 2 && monitor.Statuses.All(s => s.State == "path_mismatch"),
+            "分别配置多个版本时不得猜测新版本上限");
     }
 
     static void CheckMuMuIdentity(Action<bool, string> check, DateTimeOffset now)

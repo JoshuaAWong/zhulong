@@ -341,7 +341,7 @@ internal static class Program
             window.AiSettingsRequested += OpenAiSettings;
             window.SubscriptionRequested += async id => await NativeAsync(() => ConnectSubscriptionAsync(id));
             window.KimiQuotaUpdated += value => usageCard?.PublishKimiQuota(value);
-            window.ThemeChanged += theme => { desktopTheme = theme; usageCard?.SetCardTheme(theme); };
+            window.ThemeChanged += theme => { desktopTheme = theme; usageCard?.SetCardTheme(theme); settingsWindow?.SetTheme(theme); };
             window.Closed += (_, _) => window = null;
             window.Show();
         }
@@ -518,7 +518,11 @@ internal static class Program
     static void OpenSettings()
     {
         if(quitting)return;
-        if(settingsWindow is not null) { settingsWindow.Activate(); return; }
+        if(settingsWindow is not null)
+        {
+            if (settingsWindow.WindowState == WindowState.Minimized) settingsWindow.WindowState = WindowState.Normal;
+            settingsWindow.Activate(); return;
+        }
         (string Group, string Label, Func<Task> Run)[] tools =
         [
             ("监控与提醒", "暂停自动处置与提醒 5 分钟", Synchronous(hub!.PauseFiveMinutes)),
@@ -536,7 +540,7 @@ internal static class Program
             ("账户与维护", "检查更新…", CheckUpdateAsync)
         ];
         settingsWindow = new SettingsWindow(directory,
-            tools.Select(tool => (tool.Group, tool.Label, (Func<Task>)(() => NativeAsync(tool.Run)))).ToArray());
+            tools.Select(tool => (tool.Group, tool.Label, (Func<Task>)(() => NativeAsync(tool.Run)))).ToArray(), desktopTheme);
         settingsWindow.Closed += (_, _) => settingsWindow = null;
         settingsWindow.Show();
     }

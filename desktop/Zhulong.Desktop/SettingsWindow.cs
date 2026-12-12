@@ -10,23 +10,21 @@ using System.Windows.Media;
 namespace Zhulong.Desktop;
 
 // 两个设置页编辑同一草稿，最终仍由中央验证与原子保存。
-internal sealed class SettingsWindow : Window
+internal sealed partial class SettingsWindow : Window
 {
     static readonly JsonSerializerOptions Format = new() { WriteIndented = true, UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow };
     readonly SettingsStore store;
     readonly string? openedHash;
-    readonly TabControl tabs = new();
-    readonly TextBox editor = new();
-    readonly TextBlock status = new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 10, 0, 0) };
     readonly Dictionary<string, TextBox> numbers = new();
     readonly CheckBox notifications = new(), pingEnabled = new(), automatic = new(), throttle = new(), memoryTrim = new();
     readonly CheckBox showDockAtStartup = new(), commitLimits = new();
-    readonly TextBox pingHost = new();
+    readonly TextBox pingHost = new() { Width = 160 };
     RuntimeSettings draft = new();
     int activeTab;
     bool changingTab;
 
-    public SettingsWindow(string directory, IReadOnlyList<(string Group, string Label, Func<Task> Run)>? commands = null)
+    public SettingsWindow(string directory, IReadOnlyList<(string Group, string Label, Func<Task> Run)>? commands = null,
+        string theme = "light")
     {
         store = new SettingsStore(directory);
         var bytes = File.Exists(store.PathName) ? File.ReadAllBytes(store.PathName) : null;
@@ -35,45 +33,19 @@ internal sealed class SettingsWindow : Window
         string? initialError = null;
         try { draft = Parse(original); }
         catch (Exception error) when (IsInputError(error)) { initialError = error.Message; }
-        Title = "烛龙新版 · 设置";
-        Width = 880; Height = 800; MinWidth = 700; MinHeight = 560;
-        WindowStartupLocation = WindowStartupLocation.CenterScreen;
-        Background = new SolidColorBrush(Color.FromRgb(246, 243, 235));
-        Foreground = new SolidColorBrush(Color.FromRgb(48, 55, 49));
-        FontFamily = new FontFamily("Microsoft YaHei UI"); FontSize = 14;
-
-        var layout = new DockPanel { Margin = new Thickness(28, 24, 28, 24) };
-        var heading = new StackPanel { Margin = new Thickness(0, 0, 0, 18) };
-        heading.Children.Add(new TextBlock { Text = "调息与守望", FontSize = 24, FontWeight = FontWeights.SemiBold });
-        heading.Children.Add(Note("设置保存后，从托盘重启新版生效。自动处置、内存整理与限流默认关闭。"));
-        DockPanel.SetDock(heading, Dock.Top); layout.Children.Add(heading);
-
-        var footer = new DockPanel { Margin = new Thickness(0, 14, 0, 0) };
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
-        var reset = new Button { Content = "默认值放入编辑区", Padding = new Thickness(12, 7, 12, 7), Margin = new Thickness(0, 0, 10, 0) };
-        var save = new Button { Content = "保存设置", Padding = new Thickness(22, 7, 22, 7), IsDefault = true };
-        buttons.Children.Add(reset); buttons.Children.Add(save);
-        DockPanel.SetDock(buttons, Dock.Top); footer.Children.Add(buttons); footer.Children.Add(status);
-        DockPanel.SetDock(footer, Dock.Bottom); layout.Children.Add(footer);
-
-        var hasTools = commands is { Count: > 0 };
-        var basic = BuildBasic(hasTools);
-        editor.AcceptsReturn = true; editor.AcceptsTab = true;
-        editor.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
-        editor.HorizontalScrollBarVisibility = ScrollBarVisibility.Auto;
-        editor.FontFamily = new FontFamily("Consolas"); editor.FontSize = 13; editor.Padding = new Thickness(12);
-        editor.Background = Brushes.White; editor.Text = original;
-        System.Windows.Automation.AutomationProperties.SetName(editor, "高级设置 JSON");
-        System.Windows.Automation.AutomationProperties.SetName(tabs, "设置页面");
-        var advanced = new DockPanel { Margin = new Thickness(14) };
-        var explanation = Note("完整策略、进程路径与服务触发名单在这里编辑。字段名需与当前格式一致；格式或策略错误时保留本页供修正。");
-        explanation.Margin = new Thickness(0, 0, 0, 12); DockPanel.SetDock(explanation, Dock.Top);
-        advanced.Children.Add(explanation); advanced.Children.Add(editor);
-        tabs.Items.Add(new TabItem { Header = "基础设置", Content = basic, Padding = new Thickness(18, 8, 18, 8) });
-        tabs.Items.Add(new TabItem { Header = "高级 JSON", Content = advanced, Padding = new Thickness(18, 8, 18, 8) });
+        InitializeComponent();
+        SetTheme(theme);
+        minimize.Click += (_, _) => SystemCommands.MinimizeWindow(this);
+        maximize.Click += (_, _) =>
+        {
+            if (WindowState == WindowState.Maximized) SystemCommands.RestoreWindow(this);
+            else SystemCommands.MaximizeWindow(this);
+        };
+        close.Click += (_, _) => Close();
+        editor.Text = original;
+        basic.Content = BuildBasic(commands is { Count: > 0 });
         if (commands is { Count: > 0 })
-            tabs.Items.Add(new TabItem { Header = "工具与维护", Content = BuildTools(commands), Padding = new Thickness(18, 8, 18, 8) });
-        layout.Children.Add(tabs); Content = layout;
+            tabs.Items.Add(new TabItem { Header = "工具与维护", Content = BuildTools(commands) });
         FillBasic(draft);
         activeTab = initialError is null ? 0 : 1; tabs.SelectedIndex = activeTab;
         if (initialError is null) ShowStatus("白名单和路径策略可在高级页调整；切换页面会保留有效编辑。", false);
@@ -93,9 +65,28 @@ internal sealed class SettingsWindow : Window
         save.Click += (_, _) => Save();
     }
 
+    // 与主面板 ink-layouts.css 使用相同色值，只更新本窗口的资源，保留输入和焦点。
+    internal void SetTheme(string theme)
+    {
+        Brush Tone(uint day, uint night, Brush contrast)
+        {
+            if (SystemParameters.HighContrast) return contrast;
+            var rgb = theme == "dark" ? night : day;
+            return new SolidColorBrush(Color.FromRgb((byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb));
+        }
+        Resources["Paper"] = Tone(0xf6f7f2, 0x111f24, SystemColors.WindowBrush);
+        Resources["Wash"] = Tone(0xe9eee7, 0x1a2b30, SystemColors.ControlBrush);
+        Resources["Ink"] = Tone(0x273d37, 0xe0e8df, SystemColors.WindowTextBrush);
+        Resources["Muted"] = Tone(0x586c63, 0xaabbae, SystemColors.WindowTextBrush);
+        Resources["Line"] = Tone(0xd6dfd5, 0x2b3f42, SystemColors.WindowTextBrush);
+        Resources["Jade"] = Tone(0x426e60, 0xa4c6b5, SystemColors.HighlightBrush);
+        Resources["OnJade"] = Tone(0xf6f7f2, 0x111f24, SystemColors.HighlightTextBrush);
+        Resources["Accent"] = Tone(0x854f47, 0xd7aaa0, SystemColors.WindowTextBrush);
+    }
+
     ScrollViewer BuildBasic(bool hasTools)
     {
-        var panel = new StackPanel { Margin = new Thickness(18, 12, 18, 18) };
+        var panel = new StackPanel { Margin = new Thickness(16, 0, 22, 16) };
         Section(panel, "采样与记录");
         Numeric(panel, "sample", "采样间隔（秒）", "5–300秒；数值越小，采集越频繁。");
         Numeric(panel, "retention", "记录保留（天）", "1–365天；清理新版过期采样与事件，主动导入的原始历史保留。");
@@ -110,7 +101,7 @@ internal sealed class SettingsWindow : Window
         Toggle(panel, automatic, "自动执行白名单处置", "按显式策略结束泄漏进程或重启服务；保存时需要原生确认。");
         Toggle(panel, memoryTrim, "允许白名单内存整理", "仍需自动处置总开关、压力门槛与名单；只回收工作集，不降低提交额度。");
         Toggle(panel, throttle, "启用限流与错峰绑核", "独立开关；仅按已配置名单调整优先级与CPU核组。");
-        Toggle(panel, commitLimits, "启用进程提交内存硬限", "仅按高级页已配置的进程名、完整路径和水位限制新进程。超限的新内存申请会失败。");
+        Toggle(panel, commitLimits, "启用进程提交内存硬限", "核对进程名、路径与水位，Computer Use 自动识别版本目录。超限的新内存申请会失败。");
         var thresholds = new StackPanel { Margin = new Thickness(0, 8, 0, 4) };
         Numeric(thresholds, "commitEnter", "提交水位进入（%）", "达到此值并持续足够时间后提醒。");
         Numeric(thresholds, "commitExit", "提交水位解除（%）", "须低于进入水位，形成迟滞以避免反复提醒。");
@@ -154,29 +145,44 @@ internal sealed class SettingsWindow : Window
         }
         return new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
     }
-    static TextBlock Note(string text) => new() { Text = text, TextWrapping = TextWrapping.Wrap,
-        Foreground = new SolidColorBrush(Color.FromRgb(100, 106, 96)), FontSize = 12, Margin = new Thickness(0, 5, 0, 0) };
-    static void Section(Panel panel, string title) => panel.Children.Add(new TextBlock
-        { Text = title, FontSize = 16, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 14, 0, 8) });
+    static TextBlock Note(string text)
+    {
+        var note = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap, FontSize = 12, Margin = new Thickness(0, 3, 0, 0) };
+        note.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
+        return note;
+    }
+    static void Section(Panel panel, string title)
+    {
+        var heading = new TextBlock { Text = title, FontSize = 16, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 16, 0, 8) };
+        heading.SetResourceReference(TextBlock.ForegroundProperty, "Jade");
+        panel.Children.Add(heading);
+    }
     void Numeric(Panel panel, string key, string label, string note)
     {
-        var input = new TextBox { Width = 128, HorizontalAlignment = HorizontalAlignment.Left, Padding = new Thickness(8, 5, 8, 5) };
+        var input = new TextBox { Width = 128 };
         numbers[key] = input; Row(panel, label, input, note);
     }
     static void Row(Panel panel, string label, Control input, string note)
     {
         System.Windows.Automation.AutomationProperties.SetName(input, label);
-        var row = new Grid { Margin = new Thickness(0, 4, 0, 8) };
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(180) });
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        row.Children.Add(new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 7, 12, 0) });
-        var fields = new StackPanel(); fields.Children.Add(input); fields.Children.Add(Note(note));
-        Grid.SetColumn(fields, 1); row.Children.Add(fields); panel.Children.Add(row);
+        var row = new DockPanel { Margin = new Thickness(0, 6, 0, 6) };
+        input.VerticalAlignment = VerticalAlignment.Center;
+        DockPanel.SetDock(input, Dock.Right);
+        row.Children.Add(input);
+        row.Children.Add(Description(label, note)); panel.Children.Add(row);
+    }
+    static StackPanel Description(string label, string note)
+    {
+        var description = new StackPanel { Margin = new Thickness(0, 0, 16, 0) };
+        description.Children.Add(new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap });
+        description.Children.Add(Note(note)); return description;
     }
     static void Toggle(Panel panel, CheckBox checkbox, string label, string note)
     {
-        checkbox.Content = label; checkbox.Margin = new Thickness(0, 6, 0, 2);
-        panel.Children.Add(checkbox); panel.Children.Add(Note(note));
+        System.Windows.Automation.AutomationProperties.SetName(checkbox, label);
+        checkbox.Content = Description(label, note);
+        checkbox.Margin = new Thickness(0, 6, 0, 6);
+        panel.Children.Add(checkbox);
     }
 
     void FillBasic(RuntimeSettings value)
@@ -254,8 +260,9 @@ internal sealed class SettingsWindow : Window
     }
     void ShowStatus(string text, bool error)
     {
-        status.Text = text;
-        status.Foreground = new SolidColorBrush(error ? Color.FromRgb(145, 53, 43) : Color.FromRgb(100, 106, 96));
+        status.Text = error ? "请检查输入　" + text : text;
+        status.SetResourceReference(TextBlock.ForegroundProperty, error ? "Accent" : "Muted");
+        statusScroll.ScrollToTop();
     }
     internal static RuntimeSettings Parse(string json)
     {

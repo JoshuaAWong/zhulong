@@ -1,0 +1,230 @@
+<Window x:Class="Zhulong.Desktop.SettingsWindow" x:ClassModifier="internal"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="烛龙新版 · 设置" WindowStartupLocation="CenterScreen" Width="880" Height="800" MinWidth="580" MinHeight="440"
+        Background="{DynamicResource Paper}" Foreground="{DynamicResource Ink}" FontFamily="Microsoft YaHei UI"
+        FontSize="14" UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
+    <WindowChrome.WindowChrome>
+        <WindowChrome CaptionHeight="62" ResizeBorderThickness="5" GlassFrameThickness="0" CornerRadius="8" UseAeroCaptionButtons="False"/>
+    </WindowChrome.WindowChrome>
+    <Window.Resources>
+        <Style TargetType="Button">
+            <Setter Property="Background" Value="{DynamicResource Wash}"/>
+            <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource Line}"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Padding" Value="14,7"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="face" CornerRadius="9" Background="{TemplateBinding Background}" BorderThickness="1"
+                                BorderBrush="{TemplateBinding BorderBrush}" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="face" Property="BorderBrush" Value="{DynamicResource Jade}"/></Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="face" Property="BorderBrush" Value="{DynamicResource Accent}"/></Trigger>
+                            <Trigger Property="IsPressed" Value="True"><Setter Property="Opacity" Value="0.75"/></Trigger>
+                            <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.55"/></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="CaptionButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+            <Setter Property="Width" Value="30"/><Setter Property="Height" Value="28"/>
+            <Setter Property="Margin" Value="4,0,0,0"/><Setter Property="Padding" Value="0"/>
+            <Setter Property="Foreground" Value="{DynamicResource Muted}"/>
+            <Setter Property="FontFamily" Value="Segoe Fluent Icons, Segoe MDL2 Assets"/><Setter Property="FontSize" Value="10"/>
+        </Style>
+        <ControlTemplate x:Key="TabStrip" TargetType="TabControl">
+            <DockPanel>
+                <TabPanel DockPanel.Dock="Top" IsItemsHost="True" Margin="0,0,0,10" KeyboardNavigation.TabNavigation="Once"/>
+                <Border BorderThickness="1" BorderBrush="{DynamicResource Line}" CornerRadius="14" Padding="5">
+                    <ContentPresenter x:Name="PART_SelectedContentHost" ContentSource="SelectedContent"/>
+                </Border>
+            </DockPanel>
+        </ControlTemplate>
+        <Style TargetType="TabItem">
+            <Setter Property="Foreground" Value="{DynamicResource Muted}"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TabItem">
+                        <Border x:Name="pill" CornerRadius="17" BorderThickness="1" Background="Transparent" Margin="0,0,8,0" Padding="17,7">
+                            <ContentPresenter x:Name="label" ContentSource="Header" HorizontalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="pill" Property="Background" Value="{DynamicResource Wash}"/></Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="label" Property="TextElement.FontWeight" Value="SemiBold"/>
+                                <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
+                                <Setter TargetName="pill" Property="Background" Value="{DynamicResource Wash}"/>
+                                <Setter TargetName="pill" Property="BorderBrush" Value="{DynamicResource Jade}"/>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="pill" Property="BorderBrush" Value="{DynamicResource Accent}"/></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style TargetType="TextBox">
+            <Setter Property="Background" Value="{DynamicResource Wash}"/>
+            <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
+            <Setter Property="CaretBrush" Value="{DynamicResource Ink}"/>
+            <Setter Property="SelectionBrush" Value="{DynamicResource Jade}"/>
+            <Setter Property="Padding" Value="10,6"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TextBox">
+                        <Border x:Name="field" CornerRadius="8" BorderBrush="{DynamicResource Line}" BorderThickness="1" Background="{TemplateBinding Background}">
+                            <ScrollViewer x:Name="PART_ContentHost" Focusable="False"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="field" Property="BorderBrush" Value="{DynamicResource Muted}"/></Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="field" Property="BorderBrush" Value="{DynamicResource Jade}"/></Trigger>
+                            <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.6"/></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style TargetType="CheckBox">
+            <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="CheckBox">
+                        <DockPanel Background="Transparent">
+                            <Border x:Name="box" DockPanel.Dock="Right" Width="20" Height="20" BorderThickness="1" CornerRadius="6" BorderBrush="{DynamicResource Muted}">
+                                <Path x:Name="tick" HorizontalAlignment="Center" VerticalAlignment="Center" Data="M0 5 L4 9 11 1"
+                                      StrokeThickness="2" Stroke="{DynamicResource OnJade}" Visibility="Collapsed"/>
+                            </Border>
+                            <ContentPresenter/>
+                        </DockPanel>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="box" Property="Background" Value="{DynamicResource Jade}"/>
+                                <Setter TargetName="box" Property="BorderBrush" Value="{DynamicResource Jade}"/>
+                                <Setter TargetName="tick" Property="Visibility" Value="Visible"/>
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="box" Property="BorderBrush" Value="{DynamicResource Accent}"/></Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="box" Property="BorderBrush" Value="{DynamicResource Accent}"/></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style TargetType="Expander">
+            <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Expander">
+                        <StackPanel>
+                            <ToggleButton x:Name="HeaderSite" Content="{TemplateBinding Header}" Cursor="Hand"
+                                          IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}">
+                                <ToggleButton.Template>
+                                    <ControlTemplate TargetType="ToggleButton">
+                                        <DockPanel Background="{DynamicResource Wash}" TextElement.Foreground="{DynamicResource Ink}">
+                                            <Path x:Name="arrow" Data="M0 0 L5 5 10 0" Stroke="{DynamicResource Jade}" StrokeThickness="2"
+                                                  Margin="12,0" VerticalAlignment="Center"/>
+                                            <ContentPresenter Margin="0,7"/>
+                                        </DockPanel>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsChecked" Value="True"><Setter TargetName="arrow" Property="Data" Value="M0 5 L5 0 10 5"/></Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </ToggleButton.Template>
+                            </ToggleButton>
+                            <ContentPresenter x:Name="body" Visibility="Collapsed"/>
+                        </StackPanel>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsExpanded" Value="True"><Setter TargetName="body" Property="Visibility" Value="Visible"/></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style TargetType="ScrollBar">
+            <Setter Property="Width" Value="12"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ScrollBar">
+                        <Track x:Name="PART_Track" IsDirectionReversed="True">
+                            <Track.DecreaseRepeatButton><RepeatButton x:Name="previous" Command="ScrollBar.PageUpCommand" Opacity="0" Focusable="False"/></Track.DecreaseRepeatButton>
+                            <Track.Thumb>
+                                <Thumb>
+                                    <Thumb.Template>
+                                        <ControlTemplate TargetType="Thumb">
+                                            <Border Background="{DynamicResource Muted}" Opacity="0.65" Margin="5" CornerRadius="3" MinHeight="5" MinWidth="5"/>
+                                        </ControlTemplate>
+                                    </Thumb.Template>
+                                </Thumb>
+                            </Track.Thumb>
+                            <Track.IncreaseRepeatButton><RepeatButton x:Name="next" Command="ScrollBar.PageDownCommand" Opacity="0" Focusable="False"/></Track.IncreaseRepeatButton>
+                        </Track>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="Orientation" Value="Horizontal">
+                                <Setter TargetName="PART_Track" Property="IsDirectionReversed" Value="False"/>
+                                <Setter TargetName="previous" Property="Command" Value="ScrollBar.PageLeftCommand"/>
+                                <Setter TargetName="next" Property="Command" Value="ScrollBar.PageRightCommand"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+            <Style.Triggers>
+                <Trigger Property="Orientation" Value="Horizontal"><Setter Property="Height" Value="12"/><Setter Property="Width" Value="Auto"/></Trigger>
+            </Style.Triggers>
+        </Style>
+    </Window.Resources>
+    <DockPanel Margin="24,0,24,18">
+        <DockPanel DockPanel.Dock="Top" Height="72">
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" WindowChrome.IsHitTestVisibleInChrome="True">
+                <Button x:Name="minimize" Style="{StaticResource CaptionButton}" Content="&#xE921;" ToolTip="最小化" AutomationProperties.Name="最小化"/>
+                <Button x:Name="maximize">
+                    <Button.Style>
+                        <Style TargetType="Button" BasedOn="{StaticResource CaptionButton}">
+                            <Setter Property="Content" Value="&#xE922;"/><Setter Property="ToolTip" Value="最大化"/>
+                            <Setter Property="AutomationProperties.Name" Value="{Binding ToolTip, RelativeSource={RelativeSource Self}}"/>
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding WindowState, RelativeSource={RelativeSource AncestorType=Window}}" Value="Maximized">
+                                    <Setter Property="Content" Value="&#xE923;"/><Setter Property="ToolTip" Value="还原"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Button.Style>
+                </Button>
+                <Button x:Name="close" Style="{StaticResource CaptionButton}" Content="&#xE8BB;" ToolTip="关闭" AutomationProperties.Name="关闭"/>
+            </StackPanel>
+            <Border DockPanel.Dock="Left" Width="40" Height="40" Background="{DynamicResource Wash}" CornerRadius="17" Margin="0,0,12,0">
+                <Path Width="29" Height="29" Stretch="Uniform" Fill="{DynamicResource Accent}"
+                      Data="M71 23C58 9 35 12 22 29C8 48 18 76 42 83C62 90 81 77 83 60C84 44 72 36 60 39C47 42 44 54 51 61C55 66 62 66 68 61C57 64 52 58 55 51C59 41 72 46 72 58C72 70 58 77 44 72C26 67 20 49 28 35C37 20 56 17 67 28L64 33Q76 32 84 25L76 22L78 17L70 21ZM73 24a1.5 1.5 0 1 0 0 3a1.5 1.5 0 1 0 0-3Z"/>
+            </Border>
+            <StackPanel VerticalAlignment="Center">
+                <TextBlock Text="烛龙设置" FontFamily="SimSun" FontWeight="Bold" FontSize="23"/>
+                <TextBlock Text="保存后从托盘重启烛龙生效。自动处置、内存整理与限流默认关闭。" Foreground="{DynamicResource Muted}" FontSize="12" Margin="0,4,0,0" TextWrapping="Wrap"/>
+            </StackPanel>
+        </DockPanel>
+        <DockPanel x:Name="footer" DockPanel.Dock="Bottom" Margin="0,14,0,0">
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                <Button x:Name="reset" Content="默认值放入编辑区" Margin="12,0,10,0"/>
+                <Button x:Name="save" Content="保存设置" Padding="22,7" IsDefault="True" Background="{DynamicResource Jade}" Foreground="{DynamicResource OnJade}"/>
+            </StackPanel>
+            <ScrollViewer x:Name="statusScroll" VerticalScrollBarVisibility="Auto" MaxHeight="102" VerticalAlignment="Center" Focusable="False">
+                <TextBlock x:Name="status" FontSize="12" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+            </ScrollViewer>
+        </DockPanel>
+        <TabControl x:Name="tabs" AutomationProperties.Name="设置页面" Template="{StaticResource TabStrip}" Foreground="{DynamicResource Ink}">
+            <TabItem x:Name="basic" Header="基础设置"/>
+            <TabItem Header="高级 JSON">
+                <DockPanel Margin="14">
+                    <TextBlock DockPanel.Dock="Top" Text="在这里编辑完整策略、进程路径与服务触发名单。字段名需与当前格式一致，格式或策略错误时将保留本页供修正。"
+                               Margin="0,0,0,12" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource Muted}"/>
+                    <TextBox x:Name="editor" AutomationProperties.Name="高级设置 JSON" AcceptsReturn="True" AcceptsTab="True" FontFamily="Consolas"
+                             FontSize="13" Padding="12" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"/>
+                </DockPanel>
+            </TabItem>
+        </TabControl>
+    </DockPanel>
+</Window>

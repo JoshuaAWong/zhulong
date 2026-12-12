@@ -15,6 +15,7 @@ internal sealed class CommitLimitMonitor
     readonly long enabledAt = DateTime.UtcNow.Ticks;
     readonly Action<RuntimeEvent> record;
     readonly CommitLimitPolicy[] policies;
+    readonly CommitLimitPolicy? computerUse;
     readonly HashSet<string> names;
     readonly Dictionary<(int Pid, long Created), Tracked> tracked = [];
     CommitLimitStatus[] statuses;
@@ -37,12 +38,30 @@ internal sealed class CommitLimitMonitor
     {
         this.record = record;
         policies = settings.CommitLimits.Select(p => p with { ExecutablePath = Path.GetFullPath(p.ExecutablePath) }).ToArray();
+        // 手动为多个版本分别配置过上限时，继续逐条精确匹配，避免一条规则覆盖另一条。
+        var versions = policies.Where(p => IsComputerUseImage(p.ExecutablePath)).ToArray();
+        if (versions.Length == 1) computerUse = versions[0];
         names = policies.Select(p => p.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
         pathStates = new string?[policies.Length];
         statuses = Empty(settings.CommitLimitsEnabled ? "warming" : "disabled");
     }
 
     internal IReadOnlyList<CommitLimitStatus> Statuses => Volatile.Read(ref statuses);
+
+    static readonly string Local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+    static readonly string RuntimeRoot = Path.Combine(Local, @"OpenAI\Codex\runtimes\cua_node");
+    const string ImageSuffix = @"\bin\node_modules\@oai\sky\bin\windows\codex-computer-use.exe";
+
+    // 只允许当前用户固定布局中的单层运行时版本变化。配置和实际映像均须匹配。
+    static bool IsComputerUseImage(string path)
+    {
+        const int versionLength = 16;
+        var start = RuntimeRoot.Length + 1;
+        return Local.Length != 0 && path.Length == start + versionLength + ImageSuffix.Length &&
+            path.StartsWith(RuntimeRoot, StringComparison.OrdinalIgnoreCase) && path[start - 1] == '\\' &&
+            path.EndsWith(ImageSuffix, StringComparison.OrdinalIgnoreCase) &&
+            !path.AsSpan(start, versionLength).ContainsAnyExcept("0123456789abcdefABCDEF");
+    }
 
     internal void Scan(bool allowNew)
     {
@@ -70,12 +89,15 @@ internal sealed class CommitLimitMonitor
         }
         if (pathProbe is not null || now < nextPathProbe) return;
         nextPathProbe = now + 60;
-        pathProbe = Task.Run(() => policies.Select(p => PathState(p.ExecutablePath)).ToArray());
+        pathProbe = Task.Run(() => policies.Select(PolicyPathState).ToArray());
     }
 
-    internal static string? PathState(string path)
+    internal string? PolicyPathState(CommitLimitPolicy policy) => policy == computerUse
+        ? PathState(RuntimeRoot, directory: true) : PathState(policy.ExecutablePath);
+
+    internal static string? PathState(string path, bool directory = false)
     {
-        try { return (File.GetAttributes(path) & FileAttributes.Directory) == 0 ? null : "path_missing"; }
+        try { return File.GetAttributes(path).HasFlag(FileAttributes.Directory) == directory ? null : "path_missing"; }
         catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { return "path_missing"; }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException) { return "unavailable"; }
     }
@@ -104,7 +126,8 @@ internal sealed class CommitLimitMonitor
                     var key = (row.Pid, row.Created);
                     if (!tracked.TryGetValue(key, out var target)) tracked[key] = target = new();
                     target.Image = row.Path;
-                    if (!string.Equals(row.Path, policy.ExecutablePath, StringComparison.OrdinalIgnoreCase))
+                    if (!string.Equals(row.Path, policy.ExecutablePath, StringComparison.OrdinalIgnoreCase) &&
+                        !(policy == computerUse && IsComputerUseImage(row.Path)))
                         state = "path_mismatch";
                     else if (!VerifyInstance(policy, row, target, now)) state = "instance_unverified";
                     else
@@ -167,7 +190,8 @@ internal sealed class CommitLimitMonitor
         if (now < target.NextApply) return "foreground_wait";
         if (policy.MuMuInstance is { } instance && !MuMuLimitIdentity.Matches(policy.ExecutablePath, instance, row.Pid, row.Created))
         { target.InstanceVerified = false; return "instance_unverified"; }
-        var result = apply(row.Pid, row.Created, policy.ExecutablePath, checked((ulong)Math.Ceiling(policy.MaxCommitGb * GiB)));
+        // Job 必须再次逐字核对这一 PID 刚刚通过筛选的真实映像路径。
+        var result = apply(row.Pid, row.Created, row.Path!, checked((ulong)Math.Ceiling(policy.MaxCommitGb * GiB)));
         var previous = target.Outcome;
         target.Job = result.Job;
         target.Outcome = result.Job is not null ? "applied" : result.Status == "skipped:foreground" ? "foreground_wait" : "failed";
