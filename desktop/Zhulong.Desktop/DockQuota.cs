@@ -62,6 +62,7 @@ internal sealed class DockQuota
     DockQuotaAccount[]? previous;
     (string? Platform, string? Id, string? Label, DockQuotaPeriod? Period) displayed;
     DateTimeOffset nextUpdate;
+    bool detailsPending;
 
     internal readonly DockQuotaRing Ring;
     internal readonly Border Badge;
@@ -150,8 +151,9 @@ internal sealed class DockQuota
         tip.Placement = right ? System.Windows.Controls.Primitives.PlacementMode.Left : System.Windows.Controls.Primitives.PlacementMode.Right;
     }
 
-    internal void Refresh(DateTimeOffset now)
+    internal void Refresh(DateTimeOffset now, bool compact = false)
     {
+        if (!compact && detailsPending) previous = null;
         var accounts = ledger.Accounts;
         if (ReferenceEquals(accounts, previous) && now < nextUpdate) return;
         var (account, window) = Choice.Resolve(accounts, now);
@@ -161,7 +163,8 @@ internal sealed class DockQuota
         // 账本里其他账号变化时，选中的环和提示不需要重新绘制。
         if (unchanged && now < nextUpdate) return;
         displayed = current;
-        nextUpdate = now.AddMinutes(1);
+        detailsPending = compact;
+        nextUpdate = compact ? DateTimeOffset.MaxValue : now.AddMinutes(1);
         var used = window?.Reset <= now ? null : window?.Used;
         var stale = window is not null && DockQuotaChoice.IsStale(window, now);
         if (!stale && window?.Fetched is { } fetched && fetched < nextUpdate.AddMinutes(-15))
@@ -171,9 +174,10 @@ internal sealed class DockQuota
         if (used.HasValue && window?.Reset is { } reset)
         {
             if (reset < nextUpdate) nextUpdate = reset;
-            if (minutes > 0) pace = Math.Clamp(100 - (reset - now).TotalMinutes / minutes * 100, 0, 100);
+            if (!compact && minutes > 0) pace = Math.Clamp(100 - (reset - now).TotalMinutes / minutes * 100, 0, 100);
         }
         Ring.Set(used, pace, stale);
+        if (compact) return;
         Ring.Visibility = used.HasValue ? Visibility.Visible : Visibility.Collapsed;
         Badge.Visibility = Choice.Enabled && Choice.Pin ? Visibility.Visible : Visibility.Collapsed;
         var provider = Name(account?.Platform ?? Choice.Platform);

@@ -13,7 +13,14 @@ internal sealed class DockQuotaRing : FrameworkElement
     double? used, pace;
     bool stale;
 
-    internal DockQuotaRing() => IsHitTestVisible = false;
+    internal FrameworkElement Strip { get; }
+
+    internal DockQuotaRing()
+    {
+        IsHitTestVisible = false;
+        Strip = new QuotaStrip(this) { IsHitTestVisible = false, Visibility = Visibility.Collapsed };
+        RenderOptions.SetEdgeMode(Strip, EdgeMode.Aliased);
+    }
 
     internal void Set(double? used, double? pace, bool stale)
     {
@@ -21,6 +28,11 @@ internal sealed class DockQuotaRing : FrameworkElement
         pace = used.HasValue ? Percent(pace) : null;
         stale &= used.HasValue;
         if (this.used == used && this.pace == pace && this.stale == stale) return;
+        if (this.used != used || this.stale != stale)
+        {
+            Strip.Visibility = used.HasValue ? Visibility.Visible : Visibility.Collapsed;
+            Strip.InvalidateVisual();
+        }
         this.used = used;
         this.pace = pace;
         this.stale = stale;
@@ -38,7 +50,7 @@ internal sealed class DockQuotaRing : FrameworkElement
             Point end;
             using (var path = arc.Open()) end = Trace(value, path);
             arc.Freeze();
-            context.DrawGeometry(null, stale ? Previous : value >= 100 ? Exhausted : value >= 90 ? Critical : Normal, arc);
+            context.DrawGeometry(null, Progress(value), arc);
             context.DrawEllipse(Brushes.White, null, end - NormalAt(end) * .3, 1.3, 1.3);
         }
         if (pace is { } reference)
@@ -91,6 +103,36 @@ internal sealed class DockQuotaRing : FrameworkElement
             point.Y += direction * Math.Min(left, straight);
             path?.LineTo(point, true, true);
             left -= straight;
+        }
+    }
+
+    Pen Progress(double value) => stale ? Previous : value >= 100 ? Exhausted : value >= 90 ? Critical : Normal;
+
+    // 与环共用同一份读数。按设备像素对齐，避免缩放后细线变宽或发虚。
+    sealed class QuotaStrip(DockQuotaRing ring) : FrameworkElement
+    {
+        protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
+        {
+            base.OnDpiChanged(oldDpi, newDpi);
+            InvalidateVisual();
+        }
+
+        protected override void OnRender(DrawingContext context)
+        {
+            if (ring.used is not { } value) return;
+            var dpi = VisualTreeHelper.GetDpi(this);
+            var pixel = 1 / dpi.DpiScaleX;
+            var height = (int)Math.Round(RenderSize.Height * dpi.DpiScaleY);
+            if (height < 2) return;
+            context.DrawRectangle(Track.Brush, null, new Rect(pixel, 0, pixel, RenderSize.Height));
+            if (value == 0) return;
+            var fill = value == 100 ? height : Math.Clamp((int)Math.Round(height * value / 100), 1, height - 1);
+            var brush = ring.Progress(value).Brush;
+            void Segment(int y, int end) =>
+                context.DrawRectangle(brush, null, new Rect(pixel, (height - end) / dpi.DpiScaleY,
+                    pixel, (end - y) / dpi.DpiScaleY));
+            if (!ring.stale) Segment(0, fill);
+            else for (var y = 0; y < fill; y += 4) Segment(y, Math.Min(y + 3, fill));
         }
     }
 

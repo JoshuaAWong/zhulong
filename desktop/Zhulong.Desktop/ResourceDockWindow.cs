@@ -203,6 +203,11 @@ internal sealed class ResourceDockWindow : Window
         dockMenu.Add("打开烛龙", () => OpenRequested?.Invoke());
         dockMenu.Add("Kimi 用量卡", () => UsageCardRequested?.Invoke());
         Quota = new(ledger, choice, dockMenu, readings, PanelWidth, PanelHeight);
+        var strip = Quota.Ring.Strip;
+        strip.Height = RailTrackHeight;
+        strip.VerticalAlignment = VerticalAlignment.Top;
+        strip.Margin = track.Margin;
+        rail.Children.Add(strip);
         quotaLayer.Children.Add(Quota.Ring);
         quotaLayer.Children.Add(Quota.Badge);
         scene.Children.Add(quotaLayer);
@@ -276,11 +281,8 @@ internal sealed class ResourceDockWindow : Window
             if (opened) UpdateDisk();
             UpdateRendering();
         }
-        if (opened)
-        {
-            UpdateReadings();
-            if (Quota.Choice.Enabled) Quota.Refresh(DateTimeOffset.UtcNow);
-        }
+        if (opened) UpdateReadings();
+        if (Quota.Choice.Enabled) Quota.Refresh(DateTimeOffset.UtcNow, compact: !opened);
     }
 
     internal void ApplySample(SystemSnapshot? value)
@@ -870,15 +872,20 @@ internal sealed class ResourceDockWindow : Window
             dock.Show();
             var style = GetWindowLong(new WindowInteropHelper(dock).Handle, ExtendedStyle);
             check((style & (ToolWindowStyle | AppWindowStyle)) == ToolWindowStyle, "挂件须以辅助工具窗从任务栏和窗口切换器排除");
+            var strip = dock.Quota.Ring.Strip;
+            check(strip.Visibility == Visibility.Collapsed, "收起时没有额度数据应保留原内存条");
+            var observed = DateTimeOffset.UtcNow;
+            ledger.ObserveLocal(new("codex", null, observed, new("primary", 68, 10080, observed.AddDays(3.5)), null));
+            dock.ApplyLive(new(observed, 20, 85, 8, 10));
+            check(strip.Visibility == Visibility.Visible && !strip.IsHitTestVisible && !dock.rendering &&
+                dock.progress.Height == 85 * RailTrackHeight / 100 && dock.readings.ToolTip is null,
+                "收起态应随账本更新额度细线，保留内存条且不启动动效或生成展开提示");
             dock.SetExpanded(true);
             PumpFrames(380);
             check(dock.panelClip.Rect.Size == new Size(PanelWidth, PanelHeight) && dock.memory.Text == "85%" && dock.cpu.Text == "20%" &&
                 dock.details.Visibility == Visibility.Visible && dock.rail.Opacity == 0, "实际窗口展开须替换细条并更新读数");
             check(dock.panelClip.RadiusX == PanelWidth / 2 && dock.panelClip.RadiusY == PanelWidth / 2 &&
                 MeterTop + CircleCenter == PanelWidth / 2, "展开面板的两端圆弧应对称，太极与顶端圆弧同心");
-            var observed = DateTimeOffset.UtcNow;
-            ledger.ObserveLocal(new("codex", null, observed, new("primary", 68, 10080, observed.AddDays(3.5)), null));
-            dock.Quota.Refresh(observed);
             check(dock.quotaLayer.Visibility == Visibility.Visible && dock.Quota.Ring.Visibility == Visibility.Visible &&
                 !dock.quotaLayer.IsHitTestVisible && dock.Quota.Badge.Visibility == Visibility.Collapsed &&
                 dock.readings.ToolTip is ToolTip { Content: string tip } && tip.Contains("已用 68%") && tip.Contains("匀速参考 50%"),
@@ -894,10 +901,10 @@ internal sealed class ResourceDockWindow : Window
             dock.Quota.Refresh(observed);
             check(dock.Quota.Badge.Visibility == Visibility.Visible && dock.panelClip.Rect.Width == PanelWidth, "常显数字不改变挂件尺寸");
             dock.Quota.Refresh(observed.AddDays(4));
-            check(dock.Quota.Ring.Visibility == Visibility.Collapsed, "周期到期后清空旧进度");
+            check(dock.Quota.Ring.Visibility == Visibility.Collapsed && strip.Visibility == Visibility.Collapsed, "周期到期后清空旧进度和额度细线");
             dock.Quota.Select(new(Enabled: false));
             dock.Quota.Refresh(observed);
-            check(dock.Quota.Badge.Visibility == Visibility.Collapsed && dock.readings.ToolTip is null, "关闭额度恢复原始挂件");
+            check(dock.Quota.Badge.Visibility == Visibility.Collapsed && strip.Visibility == Visibility.Collapsed && dock.readings.ToolTip is null, "关闭额度恢复原始挂件");
             dock.ApplyNetwork(new(DateTimeOffset.UtcNow, 2 * 1048576, 1024));
             dock.ApplySample(null);
             check(dock.download.Text == "2" && dock.downloadUnit.Text == "MB/s" &&

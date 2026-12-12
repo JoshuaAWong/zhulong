@@ -232,7 +232,7 @@ internal static class Program
         {
             choice.Save(preference);
             dock.Quota.Select(choice);
-            if (dock.IsExpanded) dock.Quota.Refresh(DateTimeOffset.UtcNow);
+            dock.Quota.Refresh(DateTimeOffset.UtcNow, compact: !dock.IsExpanded);
         }));
         dock.ExpandedChanged += expanded =>
         {
