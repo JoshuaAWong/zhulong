@@ -18,6 +18,7 @@ internal static class Program
     static DesktopWindow? usageCard;
     static string desktopTheme = "light";
     static ResourceDockWindow? resourceDock;
+    static readonly DockQuotaLedger dockLedger = new();
     static ZhulongContextMenu? trayMenu;
     static SystemSnapshot? traySnapshot;
     static Forms.NotifyIcon? tray;
@@ -93,6 +94,8 @@ internal static class Program
                 hub = new DataHub(directory, (id, identity, token) => dispatcher.InvokeAsync(
                     () => subscriptions.ReadAsync(id, identity, token),
                     System.Windows.Threading.DispatcherPriority.Background, token).Task.Unwrap());
+                // 账本已经生成的回包可供稍后打开的挂件直接使用，挂件不发起查询。
+                hub.UsageReported += dockLedger.Publish;
                 hub.KimiQuotaChanged += value => dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, new Action(() =>
                 {
                     if (quitting) return;
@@ -222,8 +225,15 @@ internal static class Program
     static void ShowDock()
     {
         if (resourceDock is not null) return;
-        var dock = new ResourceDockWindow();
+        var preference = Path.Combine(directory, "dock-quota.json");
+        var dock = new ResourceDockWindow(dockLedger, DockQuotaChoice.Load(preference));
         var runtime = hub!;
+        dock.Quota.Selected += async choice => await NativeAsync(Synchronous(() =>
+        {
+            choice.Save(preference);
+            dock.Quota.Select(choice);
+            if (dock.IsExpanded) dock.Quota.Refresh(DateTimeOffset.UtcNow);
+        }));
         dock.ExpandedChanged += expanded =>
         {
             runtime.SetLiveNetworkExpanded(expanded);
@@ -231,6 +241,7 @@ internal static class Program
         };
         dock.Closed += (_, _) =>
         {
+            runtime.LocalQuotaCommitted -= dockLedger.ObserveLocal;
             runtime.SetLiveNetworkEnabled(false);
             resourceDock = null;
         };
@@ -242,6 +253,7 @@ internal static class Program
         dock.ApplyLive(hub!.LiveReadout);
         dock.Show();
         resourceDock = dock;
+        runtime.LocalQuotaCommitted += dockLedger.ObserveLocal;
         runtime.SetLiveNetworkEnabled(true);
     }
 
@@ -502,8 +514,15 @@ internal static class Program
         {
             aiSettingsWindow = new AiAccountSettingsWindow(directory, subscriptions!, hub!.GetKnownKimiCliLabel);
             aiSettingsWindow.KimiAccountRemoved += async id =>
+            {
+                dockLedger.Invalidate(id);
                 await NativeAsync(() => subscriptions?.ForgetAsync(id) ?? Task.CompletedTask);
-            aiSettingsWindow.AccountsChanged += async id => await NativeAsync(() => UpdateAccountWindowsAsync(id));
+            };
+            aiSettingsWindow.AccountsChanged += async id =>
+            {
+                dockLedger.Invalidate(id);
+                await NativeAsync(() => UpdateAccountWindowsAsync(id));
+            };
             aiSettingsWindow.Closed += (_, _) => aiSettingsWindow = null;
             aiSettingsWindow.Show();
         }

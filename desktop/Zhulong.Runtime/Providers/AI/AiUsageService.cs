@@ -9,6 +9,11 @@ public sealed class AiUsageService : IAsyncDisposable, IDisposable
 {
     readonly UsageStore store;
     readonly CodexScanner scanner;
+    internal event Action<QuotaSnapshot> QuotaCommitted
+    {
+        add => scanner.QuotaCommitted += value;
+        remove => scanner.QuotaCommitted -= value;
+    }
     readonly CodexStateObserver stateObserver = new();
     readonly string home;
     readonly SemaphoreSlim refreshing = new(1, 1);

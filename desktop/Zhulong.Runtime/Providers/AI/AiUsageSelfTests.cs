@@ -926,13 +926,31 @@ public static class AiUsageSelfTests
                     return reading;
             }
         });
+        var observed = new List<QuotaSnapshot>();
+        service.QuotaCommitted += observed.Add;
+        var sample = Path.Combine(Directory.CreateDirectory(Path.Combine(home, "sessions")).FullName, "quota.jsonl");
+        string QuotaLine(double used, int seconds) => JsonSerializer.Serialize(new
+        {
+            type = "event_msg", timestamp = now.AddSeconds(seconds),
+            payload = new { type = "token_count", rate_limits = new { limit_id = "fixture",
+                secondary = new { used_percent = used, window_minutes = 10080, resets_at = now.AddDays(3).ToUnixTimeSeconds() } } }
+        }) + "\n";
+        File.WriteAllText(sample, QuotaLine(26, -5) + QuotaLine(48, -1), new UTF8Encoding(false));
         using (var scan = JsonDocument.Parse(await service.RefreshAsync()))
         {
+            check(observed is [{ LimitId: "fixture", Secondary.UsedPercent: 48 }] &&
+                scan.RootElement.GetProperty("report").GetProperty("quota").EnumerateArray()
+                    .Any(row => row.GetProperty("limit_id").GetString() == "fixture" &&
+                        row.GetProperty("secondary").GetProperty("used_percent").GetDouble() == 48),
+                "挂件只接收同批最后提交的额度并与账本一致");
             check(called == 0 && scan.RootElement.GetProperty("account_quota").GetProperty("state").GetString() == "not_checked",
                 "本地扫描不能启动账户查询");
             check(scan.RootElement.GetProperty("account_usage").GetProperty("lifetime_tokens").ValueKind == JsonValueKind.Null,
                 "从未读取账户时 Token 用量必须未知");
         }
+        File.AppendAllText(sample, QuotaLine(3, -10), new UTF8Encoding(false));
+        await service.ScanAsync(CancellationToken.None);
+        check(observed.Count == 1 && called == 0, "旧快照未入账时不覆盖挂件，额度订阅不得触发账户请求");
         using (var first = JsonDocument.Parse(await service.RefreshAccountAsync()))
         {
             var result = first.RootElement.GetProperty("account_quota");

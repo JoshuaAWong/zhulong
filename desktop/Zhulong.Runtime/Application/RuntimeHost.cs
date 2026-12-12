@@ -65,6 +65,12 @@ public sealed class RuntimeHost : IDisposable
     public event Action<LiveSystemReadout>? ReadoutChanged;
     public event Action<LiveNetworkReadout>? LiveNetworkChanged;
     public event Action<object?>? KimiQuotaChanged;
+    public event Action<JsonElement, bool>? UsageReported;
+    public event Action<QuotaSnapshot> LocalQuotaCommitted
+    {
+        add => usage.QuotaCommitted += value;
+        remove => usage.QuotaCommitted -= value;
+    }
     public RuntimeHost(string directory, Func<string, string, CancellationToken, Task<KimiSubscriptionReading>>? readKimiSubscription = null)
     {
         this.directory=directory;Directory.CreateDirectory(directory);
@@ -340,7 +346,7 @@ public sealed class RuntimeHost : IDisposable
     {
         var card = new JsonObject { ["provider_reports"] = JsonSerializer.SerializeToNode(additionalUsage.Report(kimiOnly: true)) };
         PreserveTokenPrecision(card);
-        return JsonSerializer.SerializeToElement(card);
+        return PublishUsage(card, kimiOnly: true);
     }
     JsonElement AiReport(string text)
     {
@@ -353,7 +359,14 @@ public sealed class RuntimeHost : IDisposable
             if(provider is not null)status!["state"]=(string?)provider["state"];
         }
         PreserveTokenPrecision(result);
-        return JsonSerializer.SerializeToElement(result);
+        return PublishUsage(result, kimiOnly: false);
+    }
+
+    JsonElement PublishUsage(JsonObject report, bool kimiOnly)
+    {
+        var payload = JsonSerializer.SerializeToElement(report);
+        UsageReported?.Invoke(payload, kimiOnly);
+        return payload;
     }
 
     internal static void PreserveTokenPrecision(JsonNode? node)

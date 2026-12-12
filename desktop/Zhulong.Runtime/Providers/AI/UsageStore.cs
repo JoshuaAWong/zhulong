@@ -84,7 +84,7 @@ public sealed partial class UsageStore : IDisposable
         return added;
     }
 
-    internal void SaveQuota(QuotaSnapshot value, string sessionId, SqliteTransaction transaction)
+    internal bool SaveQuota(QuotaSnapshot value, string sessionId, SqliteTransaction transaction)
     {
         using var command = Command("""
             INSERT INTO quota_snapshots VALUES ($id,$session,$time,$json)
@@ -92,7 +92,7 @@ public sealed partial class UsageStore : IDisposable
             WHERE excluded.observed_at >= quota_snapshots.observed_at
             """, transaction, ("$id", value.LimitId), ("$session", sessionId), ("$time", Iso(value.ObservedAt)),
             ("$json", JsonSerializer.Serialize(value, Json)));
-        command.ExecuteNonQuery();
+        return command.ExecuteNonQuery() != 0;
     }
 
     internal void SaveCursor(string path, Cursor cursor, SqliteTransaction transaction)

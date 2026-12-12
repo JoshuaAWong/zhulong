@@ -46,6 +46,8 @@ internal sealed class ResourceDockWindow : Window
     readonly Grid diskSurface, feedbackLayer;
     readonly Button meterButton;
     readonly ZhulongContextMenu dockMenu;
+    readonly Canvas quotaLayer = new() { IsHitTestVisible = false, Visibility = Visibility.Collapsed };
+    internal DockQuota Quota { get; }
     readonly RotateTransform diskRotation = new();
     readonly ScaleTransform rippleScale = new(1, 1);
     readonly ScaleTransform diskBlendScale = new(1, 1), textBlendScale = new(1, 1);
@@ -76,7 +78,7 @@ internal sealed class ResourceDockWindow : Window
 
     enum AccelerationPhase { Idle, Animating, Waiting, Result, Restoring }
 
-    internal ResourceDockWindow()
+    internal ResourceDockWindow(DockQuotaLedger ledger, DockQuotaChoice choice)
     {
         Title = "烛龙 · 资源挂件";
         WindowStyle = WindowStyle.None;
@@ -200,6 +202,10 @@ internal sealed class ResourceDockWindow : Window
         dockMenu = new ZhulongContextMenu();
         dockMenu.Add("打开烛龙", () => OpenRequested?.Invoke());
         dockMenu.Add("Kimi 用量卡", () => UsageCardRequested?.Invoke());
+        Quota = new(ledger, choice, dockMenu, readings, PanelWidth, PanelHeight);
+        quotaLayer.Children.Add(Quota.Ring);
+        quotaLayer.Children.Add(Quota.Badge);
+        scene.Children.Add(quotaLayer);
         dockMenu.Add("整理内存", AccelerateFromMenu);
         dockMenu.Items.Add(new Separator());
         dockMenu.Add("仅在托盘显示", () => HideRequested?.Invoke());
@@ -270,7 +276,11 @@ internal sealed class ResourceDockWindow : Window
             if (opened) UpdateDisk();
             UpdateRendering();
         }
-        if (opened) UpdateReadings();
+        if (opened)
+        {
+            UpdateReadings();
+            if (Quota.Choice.Enabled) Quota.Refresh(DateTimeOffset.UtcNow);
+        }
     }
 
     internal void ApplySample(SystemSnapshot? value)
@@ -348,7 +358,7 @@ internal sealed class ResourceDockWindow : Window
         return progress * progress * (3 - 2 * progress);
     }
 
-    void SetPanelOpacity(double opacity) => shell.Opacity = readings.Opacity = bagua.Opacity = opacity;
+    void SetPanelOpacity(double opacity) => shell.Opacity = readings.Opacity = bagua.Opacity = quotaLayer.Opacity = opacity;
 
     void ClearAcceleration()
     {
@@ -435,6 +445,7 @@ internal sealed class ResourceDockWindow : Window
         if (expand)
         {
             details.Visibility = Visibility.Visible;
+            Quota.Refresh(DateTimeOffset.UtcNow);
             UpdateReadings();
             UpdateDisk();
             SetWindowBounds(true);
@@ -645,6 +656,7 @@ internal sealed class ResourceDockWindow : Window
         panelTop = margin;
         Canvas.SetLeft(details, panelLeft);
         Canvas.SetTop(details, panelTop);
+        if (expand) Quota.Place(panelLeft, panelTop, dockRight);
         Canvas.SetLeft(ripple, panelLeft + (PanelWidth - DiskSize) / 2);
         Canvas.SetTop(ripple, panelTop + MeterTop);
         bagua.Place(new Point(panelLeft + PanelWidth / 2, panelTop + MeterTop + CircleCenter), new Size(Width, Height));
@@ -665,6 +677,7 @@ internal sealed class ResourceDockWindow : Window
         rail.IsHitTestVisible = rail.Opacity > 0;
         details.Opacity = Math.Clamp((value - .25) * 1.45, 0, 1);
         details.IsHitTestVisible = value > .50 && opened;
+        quotaLayer.Visibility = value == 1 && opened ? Visibility.Visible : Visibility.Collapsed;
     }
 
     void UpdateDisk()
@@ -849,7 +862,8 @@ internal sealed class ResourceDockWindow : Window
         transition.Start(false);
         transition.Advance(TransitionSeconds);
         check(transition.Progress == 0 && !transition.Pending, "展开途中移开须完整收起并结束过渡");
-        var dock = new ResourceDockWindow { IsHitTestVisible = false };
+        var ledger = new DockQuotaLedger();
+        var dock = new ResourceDockWindow(ledger, new()) { IsHitTestVisible = false };
         try
         {
             dock.ApplyLive(new(DateTimeOffset.UtcNow, 20, 85, 8, 10));
@@ -862,6 +876,28 @@ internal sealed class ResourceDockWindow : Window
                 dock.details.Visibility == Visibility.Visible && dock.rail.Opacity == 0, "实际窗口展开须替换细条并更新读数");
             check(dock.panelClip.RadiusX == PanelWidth / 2 && dock.panelClip.RadiusY == PanelWidth / 2 &&
                 MeterTop + CircleCenter == PanelWidth / 2, "展开面板的两端圆弧应对称，太极与顶端圆弧同心");
+            var observed = DateTimeOffset.UtcNow;
+            ledger.ObserveLocal(new("codex", null, observed, new("primary", 68, 10080, observed.AddDays(3.5)), null));
+            dock.Quota.Refresh(observed);
+            check(dock.quotaLayer.Visibility == Visibility.Visible && dock.Quota.Ring.Visibility == Visibility.Visible &&
+                !dock.quotaLayer.IsHitTestVisible && dock.Quota.Badge.Visibility == Visibility.Collapsed &&
+                dock.readings.ToolTip is ToolTip { Content: string tip } && tip.Contains("已用 68%") && tip.Contains("匀速参考 50%"),
+                "额度环不拦截整理和拖动，默认不常显数字，悬停给出已用比例及时间参照");
+            dock.Quota.Populate(dock.dockMenu);
+            var quotaMenu = dock.dockMenu.Items.OfType<MenuItem>().Single(item => item.HasItems);
+            var account = quotaMenu.Items.OfType<MenuItem>().Single(item => item.HasItems);
+            DockQuotaChoice? picked = null;
+            dock.Quota.Selected += value => picked = value;
+            account.Items.OfType<MenuItem>().First().RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            check(picked is { Platform: "codex", Account: "local:codex", Period: "limit7d" }, "挂件菜单须选中明确来源的周额度");
+            dock.Quota.Select(picked! with { Pin = true });
+            dock.Quota.Refresh(observed);
+            check(dock.Quota.Badge.Visibility == Visibility.Visible && dock.panelClip.Rect.Width == PanelWidth, "常显数字不改变挂件尺寸");
+            dock.Quota.Refresh(observed.AddDays(4));
+            check(dock.Quota.Ring.Visibility == Visibility.Collapsed, "周期到期后清空旧进度");
+            dock.Quota.Select(new(Enabled: false));
+            dock.Quota.Refresh(observed);
+            check(dock.Quota.Badge.Visibility == Visibility.Collapsed && dock.readings.ToolTip is null, "关闭额度恢复原始挂件");
             dock.ApplyNetwork(new(DateTimeOffset.UtcNow, 2 * 1048576, 1024));
             dock.ApplySample(null);
             check(dock.download.Text == "2" && dock.downloadUnit.Text == "MB/s" &&
@@ -964,7 +1000,8 @@ internal sealed class ResourceDockWindow : Window
             var angle = dock.diskRotation.Angle;
             PumpFrames(380);
             check(dock.Width == RailWidth && dock.Height == RailHeight && !dock.rendering && dock.diskRotation.Angle == angle &&
-                dock.details.Visibility == Visibility.Collapsed && dock.ripple.Opacity == 0 && dock.bagua.GlyphCount == 0 &&
+                dock.details.Visibility == Visibility.Collapsed && dock.quotaLayer.Visibility == Visibility.Collapsed &&
+                dock.ripple.Opacity == 0 && dock.bagua.GlyphCount == 0 &&
                 dock.panelClip.RadiusX == RailWidth / 2 && dock.panelClip.RadiusY == RailWidth / 2,
                 "收起须停转、取消扩散和八卦并解绑渲染");
             dock.anchorY = dock.workArea.Top - 30;

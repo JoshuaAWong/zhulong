@@ -11,6 +11,8 @@ public sealed record ScanResult(long BytesRead, int LinesRead, int EventsAdded, 
 
 public sealed class CodexScanner(UsageStore store)
 {
+    internal event Action<QuotaSnapshot>? QuotaCommitted;
+
     // 一个调用最多分配一批日志；游标只越过完整的换行。
     public ScanResult ScanFile(string path, int maxBytes = 4 * 1024 * 1024, CancellationToken cancellationToken = default)
         => ScanFile(path, maxBytes, CodexParser.Parse, default, cancellationToken);
@@ -56,6 +58,7 @@ public sealed class CodexScanner(UsageStore store)
             read += next;
         }
         var lines = 0;
+        Dictionary<string, QuotaSnapshot>? quotas = null;
         var added = 0;
         var start = 0;
         var malformed = saved?.MalformedLines ?? 0;
@@ -75,7 +78,13 @@ public sealed class CodexScanner(UsageStore store)
             {
                 var parsed = parse(line, state);
                 foreach (var value in parsed.Usage) added += store.Insert(value, transaction);
-                if (parsed.Quota is not null) store.SaveQuota(parsed.Quota, state.SessionId ?? path, transaction);
+                if (parsed.Quota is { } quota && store.SaveQuota(quota, state.SessionId ?? path, transaction)
+                    && QuotaCommitted is not null)
+                {
+                    quotas ??= new(StringComparer.Ordinal);
+                    if (!quotas.TryGetValue(quota.LimitId, out var last) || last.ObservedAt <= quota.ObservedAt)
+                        quotas[quota.LimitId] = quota;
+                }
             }
             catch (JsonException) { malformed++; }
         }
@@ -102,6 +111,9 @@ public sealed class CodexScanner(UsageStore store)
         store.SaveCursor(path, cursor, transaction);
         cancellationToken.ThrowIfCancellationRequested();
         transaction.Commit();
+        // 只转交已提交批次中每个额度池的最新记录，不为挂件回查账本。
+        if (quotas is not null)
+            foreach (var quota in quotas.Values) QuotaCommitted?.Invoke(quota);
         return new ScanResult(read, lines, added, hasMore, anchorBytes) { CursorChanged = true };
     }
 

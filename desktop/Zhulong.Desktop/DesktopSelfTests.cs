@@ -7,6 +7,46 @@ namespace Zhulong.Desktop;
 // 直接调用正式采集与存储路径；合成历史仅写本次独立输出目录。
 internal static class DesktopSelfTests
 {
+    static void CheckDockQuota(string directory, Action<bool, string> check)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var ledger = new DockQuotaLedger();
+        var file = Path.Combine(directory, $"dock-quota-{Guid.NewGuid():N}.json");
+        var choice = DockQuotaChoice.Load(file);
+        check(choice is { Enabled: true, Period: "limit7d", Pin: false } && !File.Exists(file), "初次使用默认跟踪 7 天，不写入偏好");
+        object Account(string id, double used) => new { id, label = id, state = "ok", source = "kimi_web_oauth", windows = new[]
+        {
+            new { name = "limit5h", used_percent = 12d, resets_at = now.AddHours(2) },
+            new { name = "limit7d", used_percent = used, resets_at = now.AddDays(3.5) },
+            new { name = "monthTotal", used_percent = 79d, resets_at = now.AddSeconds(-1) }
+        } };
+        object Kimi(params object[] accounts) => new { tool = "kimi", accounts };
+        ledger.Publish(JsonSerializer.SerializeToElement(new
+        {
+            provider_reports = new[] { Kimi(Account("a", 63), Account("b", 0)),
+                new { tool = "zcode", accounts = new[] { Account("glm", 37) } } },
+            account_quota = new { state = "fresh", fetched_at = now, windows = new[]
+                { new { limit_id = "codex", secondary = new { window_minutes = 10080, used_percent = 93 } } } }
+        }), false);
+        check(choice.Resolve(ledger.Accounts, now).Window?.Used == 63, "默认读取周用量，不取排在第一位的五小时额度");
+        var selected = new DockQuotaChoice("kimi", "b", Pin: true);
+        selected.Save(file);
+        ledger.Publish(JsonSerializer.SerializeToElement(new { provider_reports = new[] { Kimi(Account("b", 0), Account("a", 64)) } }), true);
+        check(DockQuotaChoice.Load(file) == selected && selected.Resolve(ledger.Accounts, now).Window?.Used == 0 &&
+            (selected with { Period = "limit5h" }).Resolve(ledger.Accounts, now).Window?.Used == 12,
+            "账号重排后偏好与零用量保留，切周期不串账号");
+        check((selected with { Period = "monthTotal" }).Resolve(ledger.Accounts, now).Window?.Used is null &&
+            choice.Resolve(ledger.Accounts, now.AddDays(5)).Account?.Platform != "kimi", "重置后不再绘制旧额度");
+        ledger.ObserveLocal(new("codex", null, now, new("primary", 46, 10080, now.AddDays(4)), null));
+        ledger.ObserveLocal(new("codex", null, now.AddMinutes(-1), new("primary", 21, 10080, now.AddDays(3)), null));
+        check(new DockQuotaChoice("codex", "official:codex").Resolve(ledger.Accounts, now).Window?.Used == 93 &&
+            new DockQuotaChoice("codex", "local:codex").Resolve(ledger.Accounts, now).Window?.Used == 46 &&
+            new DockQuotaChoice("zcode", "glm").Resolve(ledger.Accounts, now).Window?.Used == 37,
+            "Kimi 局部更新不覆盖 GLM 和 Codex，后到的本机旧快照不能覆盖官方或较新的快照");
+        ledger.Invalidate("b");
+        check(selected.Resolve(ledger.Accounts, now).Account is null, "手动选择的账号删除后不得自动改用另一账号");
+    }
+
     public static int Run(string outputDirectory)
     {
         Directory.CreateDirectory(outputDirectory);
@@ -78,6 +118,7 @@ internal static class DesktopSelfTests
                 Program.FormatMemoryAcceleration(new([small, trim with { Status = "blocked:foreground" }], null, 2), true)
                 == "No trim\nSee events",
                 "整理反馈应区分候选已退出、工作集未达门槛和其他跳过原因");
+            CheckDockQuota(outputDirectory, Check);
             ResourceDockWindow.CheckBehavior(Check);
             var database = Path.Combine(outputDirectory, "monitor-test-" + Guid.NewGuid().ToString("N") + ".db");
             using (var store = new MonitorStore(database))
