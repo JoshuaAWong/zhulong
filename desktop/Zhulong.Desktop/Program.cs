@@ -47,6 +47,8 @@ internal static class Program
         if (args.Length == 2 && args[0] == "--self-test") return DesktopSelfTests.Run(args[1]);
         if(args.Length==3&&args[0]=="--self-test-native")return NativeSafety(args[1],args[2]);
         if(args.Length==3&&args[0]=="--runtime-probe")return RuntimeProbe.Run(args[1],int.Parse(args[2]));
+        if (args.Length > 0 && args[0] == "--ussm-watch")
+            return args.Length == 3 && int.TryParse(args[2], out var seconds) ? UssmWatch.Run(args[1], seconds) : 2;
         if(args.Length==1&&args[0]=="--uninstall-tasks")
         {
             directory = Path.Combine(AppContext.BaseDirectory, "data");

@@ -44,7 +44,7 @@ internal static class NativeCounters
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)] internal static extern bool GlobalMemoryStatusEx(ref MemoryStatus value);
     [DllImport("kernel32.dll")] static extern uint GetActiveProcessorCount(ushort group);
-    [DllImport("ntdll.dll")] static extern int NtQuerySystemInformation(int type, IntPtr buffer, int size, out int returned);
+    [DllImport("ntdll.dll")] internal static extern int NtQuerySystemInformation(int type, IntPtr buffer, int size, out int returned);
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)] internal static extern bool GetProcessIoCounters(SafeProcessHandle process, out IoCounters counters);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]

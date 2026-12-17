@@ -25,6 +25,7 @@ public sealed class RuntimeHost : IDisposable
     readonly MonitorStore store;
     readonly SystemMonitor monitor;
     readonly DesktopFrameMonitor desktopFrames=new();
+    readonly UssmPool ussmPool = new();
     readonly StallWindow stallWindow = new();
     readonly StallIoSampler stallIo = new();
     ForegroundId? lastForeground;
@@ -227,6 +228,8 @@ public sealed class RuntimeHost : IDisposable
         var prior=Volatile.Read(ref latest);
         if(!string.IsNullOrEmpty(value.Error)&&value.Error!=prior?.Error)events.Add(new(value.Timestamp,"部分指标采集失败",value.Error,"warning"));
         var freshEvents = events.Count;
+        var poolChange = ussmPool.BeginSave(ussmPool.Read(), Clock, Settings.SampleSeconds, value.Timestamp, value.Metrics!);
+        if (poolChange is not null) events.Add(poolChange);
         events.AddRange(rules.RecoveredMemoryAlerts.Select(notice => notice.Event));
         var stall = stallWindow.Ready;
         if (stall is not null) events.Add(stall);
@@ -235,6 +238,7 @@ public sealed class RuntimeHost : IDisposable
         try
         {
             lock(storeGate) store.Save(value,events);
+            ussmPool.CompleteSave();
             desktopFrames.CompleteSave();
             if (stall is not null) stallWindow.Saved(stall);
         }
