@@ -32,13 +32,16 @@ internal static class UssmIdentity
         return owner with { ThreadCreated = started };
     }
 
-    internal static Dictionary<UssmActor, int>? Hidden()
+    internal static Dictionary<UssmActor, int>? Hidden(int budgetMilliseconds = 0)
     {
         // 先一次枚举当前桌面的顶层窗口，离开枚举回调后每个命中线程只查一次身份。
+        var start = Environment.TickCount64;
+        bool Expired() => budgetMilliseconds > 0 && Environment.TickCount64 - start >= budgetMilliseconds;
         var snapshot = DateTime.UtcNow.ToFileTimeUtc();
         var counts = new Dictionary<(int Pid, int Tid), int>();
         if (!EnumWindows((window, _) =>
         {
+            if (Expired()) return false;
             if (IsWindowVisible(window) || !IsHungAppWindow(window)) return true;
             var tid = GetWindowThreadProcessId(window, out var pid);
             if (pid > 0 && tid > 0) counts[(pid, tid)] = counts.GetValueOrDefault((pid, tid)) + 1;
@@ -47,8 +50,11 @@ internal static class UssmIdentity
 
         var result = new Dictionary<UssmActor, int>(counts.Count);
         foreach (var (key, count) in counts)
+        {
+            if (Expired()) return null;
             result.Add(Read(key.Pid, key.Tid, snapshot), count);
-        return result;
+        }
+        return Expired() ? null : result;
     }
 
     delegate bool WindowCallback(IntPtr window, IntPtr parameter);

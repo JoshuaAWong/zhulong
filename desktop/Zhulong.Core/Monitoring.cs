@@ -68,6 +68,7 @@ public sealed class RuntimeSettings
     public bool PingEnabled { get; set; } = true;
     public string PingHost { get; set; } = "223.5.5.5";
     public bool AutomaticActions { get; set; }
+    public bool CompletedTestBrowserCleanup { get; set; }
     public bool Notifications { get; set; } = true;
     public bool ShowResourceDockOnStartup { get; set; } = true;
     public bool ThrottleEnabled { get; set; }

@@ -9,6 +9,8 @@ public static partial class RuntimeSafetyTests
     static void CheckStallWindow(Action<bool,string> check, DateTimeOffset now)
     {
         CheckUssmPool(check, now);
+        CheckUssmPressure(check, now);
+        CheckTestBrowserOwner(check, now);
         CheckUssmLedger(check, now);
         var origin = Stopwatch.GetTimestamp() + 60 * Stopwatch.Frequency;
         long At(int seconds) => origin + seconds * Stopwatch.Frequency;
@@ -112,5 +114,69 @@ public static partial class RuntimeSafetyTests
         check(Observe(240, new(14000, 3000, 11000, 1760000)) is null, "长间隔不报突增");
         pool.CompleteSave();
         check(Observe(270, new(6900, 5200, 1700, 272000)) is null, "计数回退不报释放");
+    }
+
+    static void CheckUssmPressure(Action<bool,string> check, DateTimeOffset now)
+    {
+        var rules = new UssmPressure();
+        var start = Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
+        UssmPressure.Reading At(int step, uint count, uint freed = 0) =>
+            rules.Observe(new(count + freed, freed, count, count * 160UL), start + step * 30, 30);
+        for (int i = 0; i < 20; i++) check(At(i, 5000).Growth is null, "窗口未满时不拼凑十分钟增长");
+        check(At(20, 15000) is { Growth: 10000, Reason: null, Elevated: false }, "一次突增只观察");
+        check(At(21, 15000) is { Reason: not null, Elevated: true }, "两次到线触发一次复核");
+        check(At(22, 15000) is { Reason: null, Elevated: true }, "同一波不重复通知");
+        check(At(23, 0, 15000) is { Net: -15000, Freed: 15000, Elevated: false }, "回落后撤销处置许可");
+        for (int i = 24; i < 46; i++) At(i, 0, 15000);
+        check(At(46, 10001, 15000).Reason is null && At(47, 10001, 15000).Reason != null, "恢复十分钟后重新布防");
+        check(At(50, 30000, 15000) is { Growth: null, Net: null, Elevated: false }, "漏采后不跨段处置");
+        check(At(51, 13000) is { Growth: null, Freed: null }, "计数回退重新建立基线");
+        check(rules.Observe(null, start + 1560, 30) == default, "标签不可读时没有处置许可");
+        for (int i = 0; i < 20; i++) At(53 + i, 200000);
+        check(At(73, 200000) is { Growth: 0, Elevated: true, Reason: not null } &&
+              At(74, 200000).Reason is null, "启动时已积压也要复核一次");
+        rules.Reset();
+        check(!At(75, 250000).Elevated, "写入失败后不能沿用旧高位");
+
+        var stamp = now.AddMinutes(-2).ToFileTime();
+        var wps = new UssmActor(4511, 4512, stamp, stamp, "wps.exe");
+        var old = wps with { Pid = 4513, Image = "old.exe" };
+        int calls = 0;
+        Dictionary<UssmActor, int> Inspect() => new()
+        {
+            [wps] = 3, [old with { ThreadCreated = stamp + calls++ }] = 4,
+            [old with { Pid = 4514, ProcessCreated = null, Image = "unknown.exe" }] = 8
+        };
+        var review = new UssmReview("复核", 200000, start);
+        check(review.Poll(start, now, Inspect) is null && review.Poll(start + 29, now, Inspect) is null && calls == 1,
+            "复核不轮询桌面");
+        var notice = review.Poll(start + 30, now, Inspect);
+        check(notice is { Kind: "alert", Target: null } && notice.Text.Contains("wps.exe") && notice.Text.Contains("保存") &&
+            !notice.Text.Contains("old.exe") && !notice.Text.Contains("unknown.exe") && calls == 2, "WPS 仅提醒，复用线程与不完整身份不归因");
+        check(new UssmReview("复核", 1, start).Poll(start, now, () => null)!.Text.Contains("不完整") &&
+              new UssmReview("复核", 1, start).Poll(start + 121, now, Inspect)!.Text.Contains("过期") && calls == 2,
+            "枚举不完整或过期时保留未知");
+    }
+
+    static void CheckTestBrowserOwner(Action<bool,string> check, DateTimeOffset now)
+    {
+        var proof = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
+        var path = Path.Combine(Path.GetTempPath(), "ZhulongTest-" + Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(proof)));
+        string[] args = ["chrome.exe", "--enable-automation", "--user-data-dir=" + path];
+        check(TestBrowserOwner.Dedicated(args, proof) && !TestBrowserOwner.Dedicated(args, new byte[32]) &&
+            !TestBrowserOwner.Dedicated([..args, "--user-data-dir=other"], proof) &&
+            !TestBrowserOwner.Dedicated([..args, "--type=renderer"], proof) &&
+            !TestBrowserOwner.Dedicated([args[0], args[2]], proof), "凭据、独占目录与自动化主进程缺一不可");
+        var parent = new ProcessIdentity(2301, "node.exe", now.AddHours(-1).UtcTicks, 0, 0, "node.exe") { UserSid = "test" };
+        var child = parent with { Pid = 2302, Name = "chrome.exe", CreatedTicks = now.AddMinutes(-10).UtcTicks,
+            ExecutablePath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), @"Google\Chrome\Application\chrome.exe") };
+        check(TestBrowserOwner.Allowed(parent, child) &&
+            !TestBrowserOwner.Allowed(parent, child with { ProtectionReason = "foreground" }) &&
+            !TestBrowserOwner.Allowed(parent, child with { UserSid = "another" }) &&
+            !TestBrowserOwner.Allowed(parent, child with { Name = "wps.exe" }) &&
+            !TestBrowserOwner.Allowed(parent, child with { ExecutablePath = "chrome.exe" }) &&
+            !TestBrowserOwner.Allowed(parent, child with { Pid = Environment.ProcessId }) &&
+            !TestBrowserOwner.Allowed(parent, child with { CreatedTicks = parent.CreatedTicks }),
+            "前台、异账户、非浏览器、路径不明、自身与复用进程不得处置");
     }
 }

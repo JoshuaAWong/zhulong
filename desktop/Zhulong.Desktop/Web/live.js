@@ -165,6 +165,10 @@
   const historyHours = { "1h": 1, "24h": 24, "7d": 168, "30d": 720 };
   const metricsByName = {
     [desktopFrameGap]: ["桌面帧间隔", "桌面连续提交时的最长间隔，数值越高表示提交停顿越久", "ms"],
+    ussm_outstanding: ["Ussm 存量", "全机分页池中尚未释放的条数，无法直接归到某个进程", "条"],
+    ussm_net: ["Ussm 区间净增", "相邻采样的存量变化，负数表示回落", "条"],
+    ussm_released: ["Ussm 区间释放", "相邻采样之间释放的条数，历史曲线按时间段取均值", "条"],
+    ussm_growth_10m: ["Ussm 十分钟净增", "连续两次达到一万条时复核隐藏窗口，结果见事件与处置记录", "条"],
     pagefile_used_gb: ["分页文件已用", "分页文件承载的内存，结合提交水位观察", "GB"],
     pagefile_total_gb: ["分页文件总量", "Windows 报告的分页文件容量", "GB"],
     cpu_max_core: ["单核峰值", "最繁忙逻辑核心，区别于整机平均占用", "%"],
@@ -463,13 +467,17 @@
     const points = (histories.get(currentMetric + ":" + currentRange) || []).slice(-288);
     const percent = description.plotUnit === "%";
     const values = points.map(point => point.value).filter(Number.isFinite);
-    const highest = Math.max(...values, Number.isFinite(description.value) ? description.value : 0);
+    const signed = currentMetric === "ussm_net" || currentMetric === "ussm_growth_10m";
+    const samples = [...values, Number.isFinite(description.value) ? description.value : 0];
+    const highest = Math.max(...(signed ? samples.map(Math.abs) : samples));
     const rawStep = highest > 0 ? highest * 1.08 / 4 : .25;
     const base = 10 ** Math.floor(Math.log10(rawStep));
     const top = percent ? 100 : Math.ceil(rawStep / base) * base * 4;
+    const bottom = signed && samples.some(value => value < 0) ? -top : 0;
+    const left = currentMetric.startsWith("ussm_") ? 65 : 34;
     text("#chartTitle", description.title); text("#chartMeaning", description.meaning);
     text("#chartValue", number(description.value, 2) + " " + description.unit);
-    text("#chartLimit", (description.state ? description.state + " · " : "") + (Number.isFinite(description.percent) ? "当前占比 " + number(description.percent) + "% · " : "") + "量程 0–" + number(top, 2) + description.plotUnit);
+    text("#chartLimit", (description.state ? description.state + " · " : "") + (Number.isFinite(description.percent) ? "当前占比 " + number(description.percent) + "% · " : "") + "量程 " + bottom + "–" + number(top, 2) + description.plotUnit);
     text("#chartLegend", description.title);
     text("#chartInsight", "采样于 " + date(description.at) + "。" + (description.state && description.state !== "有效" ? description.state + "，等待新样本。" : "") + (description.peak ? "空白表示桌面静止或采集不可用。将尖峰时间与事件记录对照。" : "空白表示缺少有效记录，零值按实际样本展示。"));
     text("#rangeSummary", ranges[currentRange].label + " · " + points.length + " 个历史点");
@@ -477,9 +485,9 @@
     if (!points.length) { box.append(node("p", "当前范围尚无该指标的历史记录", "live-empty")); return; }
     const svg = svgElement("svg", { viewBox: "0 0 620 200", role: "img", "aria-label": description.title + "真实趋势，单位" + description.plotUnit });
     [0, 1, 2, 3, 4].forEach(index => {
-      const value = top * index / 4;
-      svg.append(svgElement("path", { class: "grid", d: "M34 " + (168 - index * 37) + "H602" }));
-      const label = svgElement("text", { x: 25, y: 171 - index * 37, "text-anchor": "end" }); label.textContent = number(value, 2); svg.append(label);
+      const value = bottom + (top - bottom) * index / 4;
+      svg.append(svgElement("path", { class: "grid", d: "M" + left + " " + (168 - index * 37) + "H602" }));
+      const label = svgElement("text", { x: left - 9, y: 171 - index * 37, "text-anchor": "end" }); label.textContent = number(value, left === 65 && top >= 100 ? 0 : 2); svg.append(label);
     });
     const hours = historyHours[currentRange];
     const end = Date.now(), start = end - hours * 3600000;
@@ -489,8 +497,8 @@
     points.forEach(point => {
       const stamp = Date.parse(point.timestamp);
       if (!Number.isFinite(stamp)) { segment = false; return; }
-      const x = Math.max(34, Math.min(602, 34 + (stamp - start) / (end - start) * 568));
-      const y = Number.isFinite(point.value) ? 168 - Math.max(0, Math.min(top, point.value)) / top * 148 : null;
+      const x = Math.max(left, Math.min(602, left + (stamp - start) / (end - start) * (602 - left)));
+      const y = Number.isFinite(point.value) ? 168 - (Math.max(bottom, Math.min(top, point.value)) - bottom) / (top - bottom) * 148 : null;
       hoverPoints.push({ point, x, y });
       if (y === null) { segment = false; return; }
       if (lastStamp !== null && stamp - lastStamp > maxGap) segment = false;
@@ -500,7 +508,7 @@
     if (path) svg.append(svgElement("path", { class: "curve", d: path }));
     for (const [x, y] of segmentStarts) svg.append(svgElement("circle", { class: "end-dot", cx: x, cy: y, r: 2 }));
     if (lastPoint) svg.append(svgElement("circle", { class: "end-dot", cx: lastPoint[0], cy: lastPoint[1], r: 3.3 }));
-    const startText = svgElement("text", { x: 34, y: 194 }), endText = svgElement("text", { x: 602, y: 194, "text-anchor": "end" });
+    const startText = svgElement("text", { x: left, y: 194 }), endText = svgElement("text", { x: 602, y: 194, "text-anchor": "end" });
     startText.textContent = hours === 1 ? new Date(start).toLocaleTimeString("zh-CN", { hour12: false, hour: "2-digit", minute: "2-digit" }) : new Date(start).toLocaleDateString("zh-CN");
     endText.textContent = "现在"; svg.append(startText, endText); box.append(svg);
     bindChartHover(svg, box, hoverPoints, description);

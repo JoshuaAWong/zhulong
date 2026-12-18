@@ -17,7 +17,7 @@ internal sealed partial class SettingsWindow : Window
     readonly string? openedHash;
     readonly Dictionary<string, TextBox> numbers = new();
     readonly CheckBox notifications = new(), pingEnabled = new(), automatic = new(), throttle = new(), memoryTrim = new();
-    readonly CheckBox showDockAtStartup = new(), commitLimits = new();
+    readonly CheckBox showDockAtStartup = new(), commitLimits = new(), completedTests = new();
     readonly TextBox pingHost = new() { Width = 160 };
     RuntimeSettings draft = new();
     int activeTab;
@@ -99,6 +99,7 @@ internal sealed partial class SettingsWindow : Window
         pingEnabled.Unchecked += (_, _) => pingHost.IsEnabled = false;
         Section(panel, "受限处置");
         Toggle(panel, automatic, "自动执行白名单处置", "按显式策略结束泄漏进程或重启服务；保存时需要原生确认。");
+        Toggle(panel, completedTests, "积压时关闭已完成的专用测试浏览器", "独立开关。仅接受原测试程序的完成确认，复核专用目录与最小化窗口后尝试一次正常关闭。WPS 等只提醒。");
         Toggle(panel, memoryTrim, "允许白名单内存整理", "仍需自动处置总开关、压力门槛与名单；只回收工作集，不降低提交额度。");
         Toggle(panel, throttle, "启用限流与错峰绑核", "独立开关；仅按已配置名单调整优先级与CPU核组。");
         Toggle(panel, commitLimits, "启用进程提交内存硬限", "核对进程名、路径与水位，Computer Use 自动识别版本目录。超限的新内存申请会失败。");
@@ -196,6 +197,7 @@ internal sealed partial class SettingsWindow : Window
         Set("coreSeconds", value.Alerts.SingleCoreSeconds); Set("trimPressure", value.TrimPressurePercent);
         notifications.IsChecked = value.Notifications; pingEnabled.IsChecked = value.PingEnabled; pingHost.Text = value.PingHost;
         pingHost.IsEnabled = value.PingEnabled; automatic.IsChecked = value.AutomaticActions;
+        completedTests.IsChecked = value.CompletedTestBrowserCleanup;
         throttle.IsChecked = value.ThrottleEnabled; memoryTrim.IsChecked = value.MemoryTrimEnabled;
         showDockAtStartup.IsChecked = value.ShowResourceDockOnStartup;
         commitLimits.IsChecked = value.CommitLimitsEnabled;
@@ -210,6 +212,7 @@ internal sealed partial class SettingsWindow : Window
         value.SampleSeconds = Integer("sample", "采样间隔"); value.RetentionDays = Integer("retention", "记录保留天数");
         value.Notifications = notifications.IsChecked == true; value.PingEnabled = pingEnabled.IsChecked == true; value.PingHost = pingHost.Text.Trim();
         value.AutomaticActions = automatic.IsChecked == true; value.ThrottleEnabled = throttle.IsChecked == true; value.MemoryTrimEnabled = memoryTrim.IsChecked == true;
+        value.CompletedTestBrowserCleanup = completedTests.IsChecked == true;
         value.ShowResourceDockOnStartup = showDockAtStartup.IsChecked == true;
         value.CommitLimitsEnabled = commitLimits.IsChecked == true;
         value.Alerts = new AlertPolicy(Number("commitEnter", "进入水位"), Number("commitExit", "解除水位"), Integer("commitSeconds", "水位持续时长"),
@@ -277,7 +280,7 @@ internal sealed partial class SettingsWindow : Window
         var original = new RuntimeSettings
         {
             SampleSeconds = 45, RetentionDays = 60, Notifications = false, PingEnabled = false, PingHost = "1.1.1.1", ShowResourceDockOnStartup = false,
-            AutomaticActions = true, ThrottleEnabled = true, MemoryTrimEnabled = true, TrimPressurePercent = 72,
+            AutomaticActions = true, CompletedTestBrowserCleanup = true, ThrottleEnabled = true, MemoryTrimEnabled = true, TrimPressurePercent = 72,
             Alerts = new AlertPolicy(88, 75, 120, 900, 96, 65, 180, 82, 66, 150),
             WatchProcesses = [new("example.exe", 22, 120, 3, @"D:\工具\launcher")],
             TrimProcesses = [new("example.exe", 3, 600, 2, @"D:\工具\launcher")],
@@ -287,7 +290,8 @@ internal sealed partial class SettingsWindow : Window
         var roundTrip = Parse(Serialize(original));
         Check(roundTrip.SampleSeconds == 45 && roundTrip.RetentionDays == 60, "基础数值未保留");
         Check(!roundTrip.Notifications && !roundTrip.PingEnabled && roundTrip.PingHost == "1.1.1.1", "通知网络设置未保留");
-        Check(roundTrip.AutomaticActions && roundTrip.ThrottleEnabled && roundTrip.MemoryTrimEnabled, "开关未保留");
+        Check(roundTrip.AutomaticActions && roundTrip.ThrottleEnabled && roundTrip.MemoryTrimEnabled &&
+            roundTrip.CompletedTestBrowserCleanup && !new RuntimeSettings().CompletedTestBrowserCleanup, "开关未保留或测试清理被默认启用");
         Check(Parse("{}").ShowResourceDockOnStartup && !roundTrip.ShowResourceDockOnStartup, "旧配置默认显示挂件，已保存的隐藏状态应保留");
         var legacy = Parse("""{"Alerts":{"CooldownSeconds":3600,"SingleCoreAverageBelow":65}}""").Alerts;
         Check(legacy is { CpuEnter: 70, CpuExit: 60, CpuSeconds: 90, CooldownSeconds: 3600, SingleCoreAverageBelow: 65 },

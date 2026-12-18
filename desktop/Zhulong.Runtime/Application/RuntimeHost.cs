@@ -26,6 +26,9 @@ public sealed class RuntimeHost : IDisposable
     readonly SystemMonitor monitor;
     readonly DesktopFrameMonitor desktopFrames=new();
     readonly UssmPool ussmPool = new();
+    readonly UssmPressure pressure = new();
+    UssmReview? review;
+    double pressureUntil;
     readonly StallWindow stallWindow = new();
     readonly StallIoSampler stallIo = new();
     ForegroundId? lastForeground;
@@ -115,6 +118,26 @@ public sealed class RuntimeHost : IDisposable
         if (Settings.CommitLimitsEnabled && Settings.CommitLimits.Count != 0)
             loops = [..loops, RunLoop("进程提交硬限", TimeSpan.FromSeconds(1), () =>
             { commitLimits.Scan(allowNew: !Paused); return Task.CompletedTask; })];
+        if (Settings.CompletedTestBrowserCleanup)
+            loops = [..loops, Task.Run(ListenForCompletedTestsAsync, stopped.Token)];
+    }
+    async Task ListenForCompletedTestsAsync()
+    {
+        const string job = "专用测试浏览器清理";
+        try
+        {
+            var cleanup = new TestBrowserCleanup(
+                () => Settings.CompletedTestBrowserCleanup && !Paused && !stopped.IsCancellationRequested &&
+                    Clock < Volatile.Read(ref pressureUntil),
+                Record, notice => { if (!Muted && Settings.Notifications) Notified?.Invoke(notice); });
+            await cleanup.ListenAsync(stopped.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (stopped.IsCancellationRequested) { }
+        catch (Exception error) when (error is not (OutOfMemoryException or StackOverflowException))
+        {
+            lock (failures) failures[job] = error.Message;
+            WriteDiagnostic(job, error.Message);
+        }
     }
     Task RunLoop(string name,TimeSpan period,Func<Task> run)=>Task.Run(async()=>
     {
@@ -228,7 +251,13 @@ public sealed class RuntimeHost : IDisposable
         var prior=Volatile.Read(ref latest);
         if(!string.IsNullOrEmpty(value.Error)&&value.Error!=prior?.Error)events.Add(new(value.Timestamp,"部分指标采集失败",value.Error,"warning"));
         var freshEvents = events.Count;
-        var poolChange = ussmPool.BeginSave(ussmPool.Read(), Clock, Settings.SampleSeconds, value.Timestamp, value.Metrics!);
+        var pool = ussmPool.Read();
+        var tick = Clock;
+        var poolChange = ussmPool.BeginSave(pool, tick, Settings.SampleSeconds, value.Timestamp, value.Metrics!);
+        var trend = pressure.Observe(pool, tick, Settings.SampleSeconds);
+        SystemMonitor.Put(value.Metrics!, value.Timestamp, "ussm_net", trend.Net, "条");
+        SystemMonitor.Put(value.Metrics!, value.Timestamp, "ussm_released", trend.Freed, "条");
+        SystemMonitor.Put(value.Metrics!, value.Timestamp, "ussm_growth_10m", trend.Growth, "条");
         if (poolChange is not null) events.Add(poolChange);
         events.AddRange(rules.RecoveredMemoryAlerts.Select(notice => notice.Event));
         var stall = stallWindow.Ready;
@@ -239,10 +268,18 @@ public sealed class RuntimeHost : IDisposable
         {
             lock(storeGate) store.Save(value,events);
             ussmPool.CompleteSave();
+            Volatile.Write(ref pressureUntil, trend.Elevated ? tick + Settings.SampleSeconds * 1.6 : 0);
+            if (trend.Reason is { } reason && pool is { } sample)
+                Interlocked.Exchange(ref review, new UssmReview(reason, sample.Outstanding, tick));
             desktopFrames.CompleteSave();
             if (stall is not null) stallWindow.Saved(stall);
         }
-        catch(Exception error)when(error is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException){storageError=error;}
+        catch(Exception error)when(error is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            pressure.Reset();
+            Volatile.Write(ref pressureUntil, 0);
+            storageError=error;
+        }
         lock(decisionGate)
         {
             foreach(var d in decisions.Where(x=>x.SuggestedAction is not null))pending[Guid.NewGuid().ToString("N")]=d;
@@ -298,6 +335,13 @@ public sealed class RuntimeHost : IDisposable
     async Task ProcessActionsAsync()
     {
         if(Paused)return;
+        if (Volatile.Read(ref review) is { } pendingReview &&
+            pendingReview.Poll(Clock, DateTimeOffset.UtcNow, () => UssmIdentity.Hidden(80)) is { } notice)
+        {
+            Interlocked.CompareExchange(ref review, null, pendingReview);
+            Record(notice);
+            if (!Muted && Settings.Notifications) Notified?.Invoke(notice);
+        }
         AlertDecision[] batch;
         lock(decisionGate){batch=automaticPending.Values.Take(8).ToArray();foreach(var d in batch)automaticPending.Remove(d.Rule+":"+d.Target);}
         foreach(var d in batch){if(Paused)break;await actions.ExecuteAsync(d.SuggestedAction!,d,stopped.Token,automatic:true).ConfigureAwait(false);}
