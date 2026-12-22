@@ -169,6 +169,74 @@
 .D .peak span{background:#f4e9da;border:1px solid #dcb99a;color:#823a21;border-radius:4px;padding:2px 8px}
 .D .overview>.journal{padding-block:clamp(4px,1.25vh,15px)}
 .D .overview:has(.peak:is(:hover,:focus-visible)):has([data-range="0"][aria-pressed=true]):has([data-metric="0"][aria-pressed=true]) [data-event="0"]{background:var(--soft);border-color:var(--accent)}
+
+/* 昼夜共用一套读数与排序。夜景按原比例靠右，保留云龙、月亮和江面。 */
+.D .tools [data-tone]{display:flex;align-items:center;justify-content:center;gap:6px;width:68px;border:1px solid var(--line);border-radius:6px;font-size:13px;color:var(--primary);opacity:1}
+.D .tools [data-tone]:before,.night [data-tone] .icon:not(.sun),.night .to-night,.D:not(.night) .sun,.D:not(.night) .to-day{display:none}
+.D.night{
+  color-scheme:dark;--base:#111e21;--paper:#192a2e;--ink:#e7efea;--muted:#acc2bf;
+  --line:#34494a;--soft:#233e3f;--primary:#93d6c4;--accent:#efbd82;
+}
+.night header{background:#132226;border-color:var(--line)}
+.night .seal,.night .detail-label span{color:var(--accent)}
+.night .sample{position:static;order:0;background:none;color:var(--muted);padding:0;margin-left:auto}
+.night .landscape{height:clamp(178px,min(28vh,21vw),320px);background:linear-gradient(175deg,#172529,#1b3034 65%,var(--base))}
+.night .landscape:before{
+  left:auto;width:auto;aspect-ratio:3.34;height:100%;max-width:68%;
+  background-image:url(../ui-directions/assets/ink-night-v7.png);
+  background-position:center 25%;mask-image:linear-gradient(90deg,transparent,#000 24%);
+}
+.night .landscape:after{background:linear-gradient(0deg,var(--base),transparent 13%)}
+.night .secondary:after{
+  background-image:url(../ui-directions/assets/ink-night-v7.png);opacity:.6;
+  mask-image:linear-gradient(transparent,#000 70%,transparent),linear-gradient(90deg,transparent,#000 14% 86%,transparent);
+  mask-composite:intersect;
+}
+.night .mirror>g[stroke]{stroke:#d8b781}
+.night .mirror [pathLength]{stroke:var(--primary)}
+.night .mirror>circle{fill:var(--accent);stroke:var(--base)}
+.night #milk stop:first-child{stop-color:#f6ecd4}
+.night #milk stop:nth-child(2){stop-color:#d8d3bf}
+.night #milk stop:last-child{stop-color:#aba993}
+.night .mirror-btn:after{border-color:var(--primary)}
+.night .resources button[aria-pressed=true]{background:linear-gradient(0deg,#214141,transparent)}
+.night .ranking{--ink-bar:#244343;--row-line:#293b3e}
+.night .peak span{color:#ffcf96;background:#3a3025;border-color:#936f47}
+.night .number.highlight small{color:#c0d8d2}
+.night .hair output{background:#dfede6;color:#152426}
+.night:not(.still):not(.plain) .landscape:before{animation:moonrise .32s ease-out}
+@keyframes moonrise{from{opacity:0}}
+@media (min-width:921px){
+  .D.night .tools{order:1;margin-left:0}
+}
+@media (max-width:1250px){
+  .D.night header{gap:18px}
+}
+@media (max-width:1020px){
+  .D.night header{gap:12px}
+  .D.night .sample{font-size:11px;gap:3px}
+  .D .tools [data-tone]{width:32px}
+  .D [data-tone] span{display:none}
+}
+@media (max-width:920px){
+  .D.night header{gap:0}
+  .D.night .sample{position:absolute;top:19px;left:145px;right:auto}
+  .night .mirror-btn{width:14vw}
+  .night .landscape:before{max-width:68%;background-position:60% center}
+  .night .waterline p,.night .waterline b{font-size:13px}
+}
+@media (max-width:760px){
+  .D .tools [data-tone]{width:30px}
+  .D.night .sample{top:calc(100% + 6px);left:auto;right:var(--edge)}
+  .night .mirror-btn{width:105px}
+  .night .waterline p,.night .waterline b{font-size:12px}
+  .night .landscape{height:calc(120px + 33.333vw);padding-bottom:calc(33.333vw - 16px)}
+  .D.night .landscape:before{inset:auto 0 0;width:100%;max-width:none;height:auto;aspect-ratio:3;background-size:contain;background-position:center bottom;mask-image:linear-gradient(transparent,#000 9%)}
+}
+@media (max-width:390px){
+  .D .variants [aria-pressed=true] span{display:none}
+  .D .variants{margin-right:0}
+}
 @media (min-width:921px){
   .D .pair:has([data-wide][aria-expanded=true]){grid-template-columns:1fr}
   .D .pair:has([data-wide][aria-expanded=true]) .ranking{border:0;padding:0}

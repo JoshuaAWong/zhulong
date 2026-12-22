@@ -6,6 +6,7 @@ const designs = {A:'水镜', B:'星图', C:'机芯', D:'云衡'};
 const pages = {overview:'系统总览',temperature:'设备温度',usage:'AI 账本',events:'事件记录'};
 const designFromHash = ()=>Object.hasOwn(designs,location.hash.slice(1))?location.hash.slice(1):'D';
 const state = {design:designFromHash(),page:'overview',motion:true,scene:true,metric:0,range:0,rank:0,platform:0,wide:false};
+state.night = new URLSearchParams(location.search).has('night');
 const procs = [
   ['Chrome',4.82,286,6.4,1.2,24],
   ['VS Code',2.36,148,3.1,6.7,12],
@@ -32,6 +33,10 @@ function heading() {
     <nav aria-label="主导航">${Object.entries(pages).map(([id,label])=>`<button data-page="${id}" aria-pressed="${id===state.page}">${icon(id)}${label}</button>`).join('')}</nav>
     <div class="tools">
       <div class="variants" role="group" aria-label="原型对照">${Object.entries(designs).map(([key,name],i)=>`<button data-design="${key}" title="${name}（按 ${i+1}）" aria-pressed="${key===state.design}">${key}<span>${name}</span></button>`).join('')}</div>
+      ${state.design==='D'?`<button data-tone title="切换昼夜" aria-label="夜间模式" aria-pressed="${state.night}">
+        <svg class="icon sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg>
+        ${icon('moon')}<span class="to-day">日间</span><span class="to-night">夜间</span>
+      </button>`:''}
       <button data-scene title="背景装饰" aria-label="背景装饰" aria-pressed="${state.scene}">${icon('scene')}</button>
       <button data-motion title="${reduce.matches?'跟随系统减少动态效果':movement()?'关闭动效':'开启动效'}" aria-label="动效" aria-pressed="${movement()}" ${reduce.matches?'disabled':''}>${icon('motion')}</button>
     </div>
@@ -134,6 +139,7 @@ function enter(target,from) {
 }
 function render(focus,animate=true) {
   document.body.className=(state.design==='D'?'D A':state.design)+(movement()?'':' still')+(state.scene?'':' plain');
+  document.body.classList.toggle('night',state.design==='D' && state.night);
   document.title=`烛龙 · ${designs[state.design]} · ${pages[state.page]}`;
   const view = {overview,temperature:temperatures,usage,events:()=>journal(true)}[state.page];
   const backdrop=state.page!=='overview' && state.design==='B'?sky():'';
@@ -181,6 +187,12 @@ document.addEventListener('click',e=>{
   if (!button) return;
   const d=button.dataset;
   if (d.design) { location.hash=d.design; return; }
+  if ('tone' in d) {
+    state.night=!state.night;
+    document.body.classList.toggle('night',state.night);
+    button.setAttribute('aria-pressed',state.night);
+    return;
+  }
   if ('wide' in d) {
     state.wide=!state.wide;
     replaceSection('.trend',trend(),'[data-wide]');
