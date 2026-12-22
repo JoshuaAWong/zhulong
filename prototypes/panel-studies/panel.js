@@ -2,10 +2,10 @@
 const app = document.querySelector('#app');
 const dialog = document.querySelector('dialog');
 const reduce = matchMedia('(prefers-reduced-motion: reduce)');
-const designs = {A:'水镜', B:'星图', C:'机芯'};
+const designs = {A:'水镜', B:'星图', C:'机芯', D:'云衡'};
 const pages = {overview:'系统总览',temperature:'设备温度',usage:'AI 账本',events:'事件记录'};
-const designFromHash = ()=>Object.hasOwn(designs,location.hash.slice(1))?location.hash.slice(1):'A';
-const state = {design:designFromHash(),page:'overview',motion:true,scene:true,metric:0,range:0,rank:0,platform:0};
+const designFromHash = ()=>Object.hasOwn(designs,location.hash.slice(1))?location.hash.slice(1):'D';
+const state = {design:designFromHash(),page:'overview',motion:true,scene:true,metric:0,range:0,rank:0,platform:0,wide:false};
 const procs = [
   ['Chrome',4.82,286,6.4,1.2,24],
   ['VS Code',2.36,148,3.1,6.7,12],
@@ -62,8 +62,8 @@ function rankValue(proc,i) {
 function ranking() {
   const {rank,design} = state;
   const list = [...procs].sort((a,b)=>b[rank+1]-a[rank+1]);
-  const table = design==='C';
-  return `<section class="ranking">
+  const table = design==='C'||design==='D';
+  return `<section class="ranking${table?' matrix':''}">
     <div class="cap"><h2>进程占用</h2>${table?'<span>按应用合并</span>':''}${choice('rank',ranks,rank,'排行口径')}</div>
     ${table?`<div class="columns"><span>应用</span>${ranks.map((r,i)=>`<button data-rank="${i}" aria-pressed="${rank===i}">${r}${rank===i?icon('sort'):''}</button>`).join('')}</div>`:''}
     ${list.slice(0,table?6:5).map(p=>{
@@ -133,7 +133,7 @@ function enter(target,from) {
   target.animate([{opacity:.45,transform:from},{opacity:1,transform:'none'}],{duration:240,easing:'cubic-bezier(.2,.75,.22,1)'});
 }
 function render(focus,animate=true) {
-  document.body.className=state.design+(movement()?'':' still')+(state.scene?'':' plain');
+  document.body.className=(state.design==='D'?'D A':state.design)+(movement()?'':' still')+(state.scene?'':' plain');
   document.title=`烛龙 · ${designs[state.design]} · ${pages[state.page]}`;
   const view = {overview,temperature:temperatures,usage,events:()=>journal(true)}[state.page];
   const backdrop=state.page!=='overview' && state.design==='B'?sky():'';
@@ -170,7 +170,7 @@ function switchDesign() {
 window.addEventListener('hashchange',switchDesign);
 reduce.addEventListener('change',()=>render(null,false));
 document.addEventListener('keydown',e=>{
-  if (!dialog.open && !e.ctrlKey && !e.altKey && !e.metaKey && ['1','2','3'].includes(e.key)) location.hash=Object.keys(designs)[+e.key-1];
+  if (!dialog.open && !e.ctrlKey && !e.altKey && !e.metaKey && ['1','2','3','4'].includes(e.key)) location.hash=Object.keys(designs)[+e.key-1];
 });
 document.addEventListener('click',e=>{
   if (e.target===dialog) {
@@ -181,6 +181,12 @@ document.addEventListener('click',e=>{
   if (!button) return;
   const d=button.dataset;
   if (d.design) { location.hash=d.design; return; }
+  if ('wide' in d) {
+    state.wide=!state.wide;
+    replaceSection('.trend',trend(),'[data-wide]');
+    app.querySelector('.trend').scrollIntoView({block:'nearest'});
+    return;
+  }
   if ('close' in d) {dialog.close();return;}
   if ('scene' in d || 'motion' in d) {
     const k='scene' in d?'scene':'motion';

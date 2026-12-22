@@ -55,13 +55,17 @@ function trend() {
   const y = v=>100-(v-low)*100/(high-low);
   const line = values.map((v,i)=>`${i*8},${(2*y(v)).toFixed(1)}`).join(' ');
   const large = design==='B';
+  const expandLabel = state.wide?'收起趋势图':'展开趋势图';
   const mean = +(values.reduce((sum,x)=>sum+x,0)/values.length).toFixed(1);
   return `<section class="trend" aria-label="资源趋势">
     ${large?sky():''}
     <div class="cap"><h2>${title}${large?'':'趋势'}</h2>
       ${choice('range',periods,range,'时间范围')}
+      ${design==='D'?`<button data-wide aria-expanded="${state.wide}" title="${expandLabel}" aria-label="${expandLabel}">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="${state.wide?'M3 9h6V3m6 0v6h6M3 15h6v6m6 0v-6h6':'M3 9V3h6m6 0h6v6M3 15v6h6m6 0h6v-6'}"/></svg>
+      </button>`:''}
     </div>
-    <div class="chart-info">${large?`<strong>${value}<small>${unit}</small></strong><span>${note}</span>`:
+    <div class="chart-info">${large||(design==='D'&&state.wide)?`<strong>${value}<small>${unit}</small></strong><span>${note}</span>`:
       `<span>平均 <b>${mean}${unit}</b></span><span>最低 <b>${Math.min(...values)}${unit}</b></span><span>峰值 <b>${max}${unit}</b></span>`}</div>
     <div class="plot" style="--peak:${peak/count*100}%;--top:${y(max)}%">
       ${[0,1,2,3].map(i=>`<div class="guide" style="top:${i*100/3}%"><span>${+(high-(high-low)*i/3).toFixed(1)}</span></div>`).join('')}

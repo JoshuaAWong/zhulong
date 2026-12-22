@@ -120,17 +120,17 @@
 .C .spark{margin:auto}
 .bench{display:grid;gap:var(--gap);grid-template-rows:auto 1fr}
 .bench>section,.C .overview>.journal{padding:15px 24px;background:var(--paper);border-radius:9px;border:1px solid #c4cace;box-shadow:0 1px 3px #2d3c4210}
-.C .ranking .cap{margin-bottom:6px}
-.C .ranking .choose{display:none}
-.C .columns,.C .proc{display:grid;grid-template-columns:minmax(138px,1.6fr) repeat(4,1fr) 18px;align-items:center;gap:8px;min-height:clamp(36px,4.4vh,54px)}
-.C .columns{border-bottom:1px solid var(--line);font-size:13px;color:var(--muted)}
+.matrix .cap{margin-bottom:6px}
+.matrix .choose{display:none}
+.matrix .columns,.matrix .proc{display:grid;grid-template-columns:minmax(138px,1.6fr) repeat(4,1fr) 18px;align-items:center;gap:8px;min-height:clamp(36px,4.4vh,54px)}
+.matrix .columns{border-bottom:1px solid var(--line);font-size:13px;color:var(--muted)}
 .columns button{text-align:right}
 .columns button[aria-pressed=true]{color:var(--primary);font-weight:700}
 .columns .icon{vertical-align:middle;height:15px}
-.C .proc{border-bottom:1px solid #e2e5e6}
-.C .proc:last-child{border-bottom:0}
-.C .number{font:16px var(--number);min-width:0;padding:4px 0}
-.C .number.highlight{background:linear-gradient(to left,#cedfe9 var(--amount),transparent var(--amount));color:var(--primary);font-weight:600}
+.matrix .proc{border-bottom:1px solid var(--row-line,#e2e5e6)}
+.matrix .proc:last-child{border-bottom:0}
+.matrix .number{font:16px var(--number);min-width:0;padding:4px 0}
+.matrix .number.highlight{background:linear-gradient(to left,var(--ink-bar,#cedfe9) var(--amount),transparent var(--amount));color:var(--primary);font-weight:600}
 .C .chart-info{margin:0}
 .C .plot{min-height:104px;margin-top:23px}
 .C .overview>.journal{grid-column:1/-1;padding-block:5px}
@@ -152,6 +152,27 @@
 .C:not(.plain) .secondary .thermals .bar i{mask-image:repeating-linear-gradient(to right,#000 0 5px,transparent 5px 7px)}
 .C .secondary .cap h2{border-left:4px solid #d45520;padding-left:12px}
 .plain .landscape:before,.plain .sky{opacity:0}
+
+/* 云衡沿用水镜的整幅龙景。图表展开时，进程表仍保留原先的排序。 */
+.D .pair{grid-template-columns:1fr 1.12fr;gap:2.2vw;padding:clamp(14px,2.3vh,30px) 0}
+.D .ranking{--number:"Bahnschrift","Segoe UI",sans-serif;--ink-bar:#d4e6dd;--row-line:#dee4db;padding-left:2.2vw}
+.D .matrix .columns{min-height:30px}
+.D .matrix .proc{min-height:clamp(33px,4.4vh,52px)}
+.D .number{padding-right:5px}
+.D .trend .cap .choose{margin-left:auto}
+.D [data-wide]{padding:7px;border-radius:4px;color:var(--muted);border:1px solid var(--line)}
+.D [data-wide]:hover,.D [data-wide][aria-expanded=true]{background:var(--soft);color:var(--primary);border-color:var(--primary)}
+.D .trend:has([data-wide][aria-expanded=true]){min-height:clamp(340px,44vh,530px)}
+.D .trend:has([data-wide][aria-expanded=true]) .chart-info strong{font-size:36px}
+.D .plot:before{content:"";position:absolute;top:var(--top);bottom:0;left:var(--peak);border-left:1px dashed var(--accent);opacity:.52}
+.D .plot:has(.hair:not([hidden])):before{opacity:0}
+.D .peak span{background:#f4e9da;border:1px solid #dcb99a;color:#823a21;border-radius:4px;padding:2px 8px}
+.D .overview>.journal{padding-block:clamp(4px,1.25vh,15px)}
+.D .overview:has(.peak:is(:hover,:focus-visible)):has([data-range="0"][aria-pressed=true]):has([data-metric="0"][aria-pressed=true]) [data-event="0"]{background:var(--soft);border-color:var(--accent)}
+@media (min-width:921px){
+  .D .pair:has([data-wide][aria-expanded=true]){grid-template-columns:1fr}
+  .D .pair:has([data-wide][aria-expanded=true]) .ranking{border:0;padding:0}
+}
 @media (max-width:1180px){
   .A .overview .entries em,.C .overview .entries em{display:none}
   .B .pair{gap:3vw;grid-template-columns:1.1fr 1fr}
@@ -161,21 +182,26 @@
   .C .sample{font-size:11px;gap:3px}
   .C header{gap:18px}
   .C .overview{grid-template-columns:300px 1fr}
-  .C .columns,.C .proc{grid-template-columns:132px repeat(4,1fr) 12px;gap:3px}
+  .matrix .columns,.matrix .proc{grid-template-columns:132px repeat(4,1fr) 18px;gap:3px}
   .C .bench>section{padding:14px 17px}
-  .C .number{font-size:14px}
-  .C .number small{font-size:11px}
+  .matrix .number{font-size:14px}
+  .matrix .number small{font-size:11px}
+  .D .number{padding-right:2px}
+  .D .trend .cap{gap:5px}
+  .D .trend .cap h2{font-size:19px}
+  .D .choose button{padding-inline:6px}
 }
 @media (max-width:1020px){
-  .A .pair{grid-template-columns:1.25fr 1fr}
+  .A:where(:not(.D)) .pair{grid-template-columns:1.25fr 1fr}
   .B{--rail:154px;--edge:23px}
   .B header{padding-inline:10px}
   .B .overview .entries em{display:none}
   .B .proc-title{min-width:112px;font-size:13px}
   .B .resources .spark{width:26px}
-  .C .ranking .choose{display:flex}
-  .C .ranking .cap>span,.C .columns,.C .proc .number:not(.highlight){display:none}
-  .C .proc{grid-template-columns:1fr 1fr 12px;gap:12px}
+  .matrix .choose{display:flex}
+  .matrix .cap>span,.matrix .columns,.matrix .proc .number:not(.highlight){display:none}
+  .matrix .proc{grid-template-columns:1fr 1fr 18px;gap:12px}
+  .B .variants button{min-width:21px;padding:0 3px}
 }
 @media (max-width:920px){
   .B #app{display:block}
@@ -236,16 +262,23 @@
   .C .resources{display:grid;grid-template-columns:repeat(3,1fr)}
   .C .resources button{display:flex;flex-direction:column;justify-content:center;align-items:start;gap:0;padding:6px 8px}
   .C .resources .spark{display:none}
-  .C .proc-title{min-width:0;gap:5px}
+  .matrix .proc-title{min-width:0;gap:5px}
   .C .bench>section{padding:12px}
   .C .bench,.C .overview>.journal{margin-top:14px}
   .C .overview>.journal{padding:13px}
-  .C .number small{font-size:10px}
+  .matrix .number small{font-size:10px}
+  .D .trend .cap h2{font-size:16px;letter-spacing:0}
+  .D .trend .choose button{padding-inline:4px}
+  .D .trend [data-wide]{padding:5px}
+  .D .matrix .proc{min-height:41px}
+  .D .trend{min-height:265px}
   .C h2{font-size:16px}
 }
 @media (max-width:370px){
   .spark{display:none}
-  .C .app-glyph{display:none}
+  .matrix .app-glyph{display:none}
+  .variants [aria-pressed=true] span{display:none}
+  .D .trend .cap .choose{order:2;margin:0;flex-basis:100%;justify-content:space-between}
   .choose button{padding:5px 4px}
 }
 .still *,.still *:before,.still *:after{animation:none!important;transition:none!important}
