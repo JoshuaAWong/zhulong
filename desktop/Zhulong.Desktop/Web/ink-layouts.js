@@ -35,7 +35,7 @@ document.addEventListener("click", event => {
   if (button?.matches(".process,.resource")) {
     all(button.matches(".process") ? ".process" : ".resource").forEach(item => item.classList.toggle("is-inspected", item === button));
   }
-  if (button?.dataset.page || button?.dataset.go) $("#selectionStatus").textContent = "可点选模块的“关注”，比较选中效果";
+  if (button?.dataset.page || button?.dataset.go) $("#selectionStatus").textContent = "当前关注：" + $(".is-selected[data-module]").dataset.module;
 });
 $("#themeToggle").addEventListener("click", syncLayoutLabel);
 $("#sceneToggle").addEventListener("click", syncLayoutLabel);

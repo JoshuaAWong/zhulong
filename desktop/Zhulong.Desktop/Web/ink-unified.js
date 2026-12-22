@@ -108,9 +108,14 @@ document.addEventListener("click", event => {
     return;
   }
   if (button.dataset.ratio !== undefined) { updateRatioPreview(Number(button.dataset.ratio)); return; }
-  cancelSharedFade();
+  if (!root.dataset.live) cancelSharedFade();
   syncUnifiedLabel();
   syncUnifiedMotion();
+  if (root.dataset.live) {
+    if (button.dataset.rank) animateChange($("#processList"));
+    if (button.dataset.metric || button.dataset.range || button.hasAttribute("data-wide")) animateChange($("#chartContainer"));
+    return;
+  }
   if (button.id === "motionToggle" || button.id === "themeToggle") return;
   const target = button.closest("[data-module]") ||
     (button.dataset.detail ? $("#detailDialog") :

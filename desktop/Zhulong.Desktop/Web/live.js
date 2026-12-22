@@ -227,16 +227,10 @@
     return { title: info[0], meaning: item?.label ? info[1] + " · " + item.label : info[1], value: ["有效", "旧采样"].includes(sampleState(item)) ? item?.value : null, unit: item?.unit || info[2], plotUnit: item?.unit || info[2], at: sampledAt(item), state: sampleState(item), peak: name === desktopFrameGap };
   }
   ranges["1h"] = { label: "过去 1 小时" };
-  const frameHour = node("button", "1 小时");
-  frameHour.type = "button"; frameHour.dataset.range = "1h"; frameHour.hidden = true;
-  frameHour.setAttribute("aria-pressed", "false");
-  $(".range-switch").prepend(frameHour);
-  function syncHistoryRange() {
-    frameHour.hidden = currentMetric !== desktopFrameGap;
-    if (frameHour.hidden && currentRange === "1h") {
-      currentRange = "24h"; markButtons("[data-range]", "range", currentRange);
-    }
-  }
+  const oneHour = node("button", "1 小时");
+  oneHour.type = "button"; oneHour.dataset.range = "1h";
+  oneHour.setAttribute("aria-pressed", "false");
+  $(".range-switch").prepend(oneHour);
   const moreMetrics = node("select", undefined, "live-metric-select");
   moreMetrics.setAttribute("aria-label", "选择更多历史指标");
   const defaultMetric = node("option", "更多指标"); defaultMetric.value = ""; moreMetrics.append(defaultMetric);
@@ -319,6 +313,7 @@
     const state = !valid ? ["候", "等待采样"] : stale ? ["候", "等待新样本"] : high ? ["慎", "提交水位偏高"] :
       health?.paused ? ["候", "处置已暂停"] : ["安", "当前平稳"];
     const advice = high ? commitAdvice(latest) : null;
+    $(".hero").classList.toggle("needs-attention", !!(advice || stale || latest?.error || health?.paused));
     text(".verdict-character", state[0]); text(".verdict h2", state[1]);
     text(".hero-description", advice?.text || (stale ? "采样已过期，等待最新读数后再判断。" : latest?.error ||
       (health?.paused ? "自动处置已暂停，采样、告警与历史记录继续。" : "关注资源变化，处置结果会另行留档。")));
@@ -339,6 +334,37 @@
     evidence.textContent = detail.text;
     advice.textContent = detail.note;
   }
+  // 增长只认同一进程实例的连续观察结果。提交榜未收录的增长记录仍可查看。
+  function processRow(list, item, growth, max) {
+    const growing = currentRank === "growth";
+    const button = node("button", undefined, "process" + (growing ? " live-growth-process" : ""));
+    button.type = "button";
+    if (growing) button.dataset.commitGrowth = growthKey(growth);
+    else button.dataset.process = String(processes.indexOf(item));
+    const name = item?.name || growthName(growth);
+    button.title = name + " · PID " + (item || growth).pid + (item ? " · 工作集 " + number(item.workingSet, 2) + " GB" : "") +
+      (growth ? " · 观察 " + number(growth.minutes) + " 分钟" : "");
+    const label = node("span", undefined, "process-top");
+    label.append(node("span", name.slice(0, 1), "process-icon"), node("span", name, "process-name"));
+    if (item) label.append(node("small", "PID " + item.pid + " · 工作集 " + number(item.workingSet, 2) + " GB", "live-process-meta"));
+    button.append(label);
+    for (const [key, value, unit] of [
+      ["memory", item?.memory ?? growth?.commitGb, "GB"], ["growth", growth?.growthGb, "GB"],
+      ["cpu", item?.cpu, "%"], ["io", item?.io, "MB/s"]
+    ]) {
+      const known = Number.isFinite(value);
+      const cell = node("span", (known && key === "growth" && value > 0 ? "+" : "") +
+        number(value, key === "memory" || key === "growth" ? 2 : 1), "process-value");
+      if (known) cell.append(node("small", unit));
+      if (key === currentRank) {
+        cell.classList.add("rank-value");
+        if (known && max > 0) cell.style.setProperty("--share", Math.min(100, value / max * 100) + "%");
+      }
+      button.append(cell);
+    }
+    button.append(node("span", "›", "row-arrow"));
+    list.append(button);
+  }
   function renderCommitGrowth(list, search) {
     const growth = latest?.commitGrowth;
     text(".ranking .section-subtitle", "私有提交持续增长");
@@ -354,17 +380,9 @@
       list.append(node("p", reason, "fine-print live-empty"));
       return;
     }
-    for (const item of rows) {
-      const name = growthName(item);
-      const button = node("button", undefined, "process live-growth-process");
-      button.type = "button"; button.dataset.commitGrowth = growthKey(item);
-      button.title = name + " · PID " + item.pid + " · 观察 " + number(item.minutes) + " 分钟";
-      const line = node("span", undefined, "live-growth-meta");
-      const amount = node("span", "+" + number(item.growthGb, 2), "process-value");
-      amount.append(node("small", "GB"));
-      line.append(amount, node("span", "当前 " + number(item.commitGb, 2) + " GB"));
-      button.append(node("span", name, "process-name"), line);
-      list.append(button);
+    for (const growth of rows) {
+      const item = processes.find(row => row.createdTicks != null && growthKey(row) === growthKey(growth));
+      processRow(list, item, growth, rows[0].growthGb);
     }
   }
   const originalProcesses = renderProcesses;
@@ -375,24 +393,14 @@
     if (currentRank === "growth") { renderCommitGrowth(list, search); return; }
     const rows = processes.filter(item => item.name.toLowerCase().includes(search))
       .sort((a, b) => (Number.isFinite(b[currentRank]) ? b[currentRank] : -1) - (Number.isFinite(a[currentRank]) ? a[currentRank] : -1)).slice(0, 5);
-    const max = Math.max(...rows.map(row => Number.isFinite(row[currentRank]) ? row[currentRank] : 0), 1);
-    rows.forEach(item => {
-      const button = node("button", undefined, "process");
-      button.dataset.process = String(processes.indexOf(item));
-      const line = node("span", undefined, "process-top");
-      line.append(node("span", item.name.slice(0, 1), "process-icon"), node("span", item.name, "process-name"));
-      const amount = node("span", number(item[currentRank], currentRank === "memory" ? 2 : 1), "process-value");
-      amount.append(node("small", currentRank === "memory" ? "GB" : currentRank === "io" ? "MB/s" : "%"));
-      line.append(amount); button.append(line);
-      const meter = node("span", undefined, "process-meter"), fill = node("i");
-      fill.style.width = (Number.isFinite(item[currentRank]) ? Math.max(0, Math.min(100, item[currentRank] / max * 100)) : 0) + "%";
-      meter.append(fill); button.append(meter);
-      button.append(node("span", "PID " + item.pid + " · 工作集 " + number(item.workingSet, 2) + " GB · CPU " + percentText(item.cpu), "live-process-meta"));
-      list.append(button);
-    });
+    const candidates = growthRows();
+    for (const item of rows) {
+      const growth = item.createdTicks == null ? null : candidates.find(row => growthKey(row) === growthKey(item));
+      processRow(list, item, growth, rows[0][currentRank]);
+    }
     if (!rows.length) list.append(node("p", latest ? "当前没有匹配进程" : "等待首次采集", "fine-print live-empty"));
     const meaning = { memory: "单进程提交内存，GB", cpu: "单进程整机归一化 CPU，0–100%", io: "单进程读写吞吐合计，MB/s" }[currentRank];
-    text("#rankUnit", "口径：" + meaning + "；未知显示 —");
+    text("#rankUnit", meaning + " · 未知或无持续增长记录显示 —");
     text(".ranking .section-subtitle", "当前" + { memory: "提交内存", cpu: "CPU", io: "读写吞吐" }[currentRank] + "最高的5个单进程");
   };
   $("#processSearch").addEventListener("input", renderProcesses);
@@ -429,39 +437,134 @@
     Object.entries(attributes).forEach(([key, value]) => result.setAttribute(key, String(value)));
     return result;
   }
-  function bindChartHover(svg, box, points, description) {
+  const chartStats = node("div", undefined, "live-chart-stats");
+  $(".chart-head").before(chartStats);
+  const wideButton = node("button");
+  wideButton.type = "button";
+  wideButton.dataset.wide = "";
+  wideButton.setAttribute("aria-controls", "chartContainer");
+  const wideIcon = svgElement("svg", { viewBox: "0 0 24 24", "aria-hidden": true });
+  const corners = svgElement("path", {});
+  wideIcon.append(corners); wideButton.append(wideIcon);
+  $(".trend-panel .section-heading").append(wideButton);
+  function setWide(wide) {
+    $("#overview").classList.toggle("wide-trend", wide);
+    wideButton.title = wide ? "收起趋势图" : "展开趋势图";
+    wideButton.setAttribute("aria-label", wideButton.title);
+    wideButton.setAttribute("aria-expanded", String(wide));
+    corners.setAttribute("d", wide ? "M3 9h6V3m6 0v6h6M3 15h6v6m6 0v-6h6" : "M3 9V3h6m6 0h6v6M3 15v6h6m6 0h6v-6");
+  }
+  setWide(false);
+  wideButton.addEventListener("click", () => {
+    setWide(wideButton.getAttribute("aria-expanded") !== "true");
+    $(".trend-panel").scrollIntoView({ block: "nearest" });
+  });
+  const bucketNote = description => description.peak
+    ? "每段取最高值，时间为峰值发生时刻。"
+    : "每段取均值，时间为段内最近记录，不作插值。";
+  function markPeak(svg, box, points, description) {
+    const valid = points.filter(item => item.y !== null);
+    if (!valid.length) return;
+    const peak = valid.reduce((best, item) => item.point.value > best.point.value ? item : best);
+    const mean = valid.reduce((sum, item) => sum + item.point.value, 0) / valid.length;
+    const low = Math.min(...valid.map(item => item.point.value));
+    const format = value => number(value, 2) + description.plotUnit;
+    const note = bucketNote(description) + "统计仅计入 " + valid.length + " 个有效历史点，各点等权。";
+    chartStats.title = note;
+    for (const [name, value] of [["平均", mean], ["最低", low], ["峰值", peak.point.value]]) {
+      const label = node("span", name + " ");
+      label.append(node("b", format(value))); chartStats.append(label);
+    }
+    svg.append(svgElement("path", { class: "live-peak-line", d: "M" + peak.x + " " + peak.y + "V168" }));
+    const time = new Date(peak.point.timestamp).toLocaleTimeString("zh-CN", { hour12: false, hour: "2-digit", minute: "2-digit" });
+    const button = node("button", undefined, "live-peak");
+    button.type = "button"; button.dataset.peak = "";
+    button.style.left = peak.x / 6.2 + "%"; button.style.top = peak.y / 2 + "%";
+    const tag = node("span", time + "　" + format(peak.point.value));
+    // 顶部高点旁排，给图外的统计行留出空间。
+    if (peak.y < 60) {
+      tag.style.bottom = "auto";
+      tag.style.left = peak.x < 310 ? "100%" : "auto";
+      if (peak.x >= 310) tag.style.right = "100%";
+    } else tag.style.transform = "translateX(-" + peak.x / 6.2 + "%)";
+    button.append(tag); box.append(button);
+    button.title = "查看峰值详情";
+    button.setAttribute("aria-label", button.title + "，" + date(peak.point.timestamp) + "，" + format(peak.point.value));
+    button.addEventListener("click", () => showDetail({
+      title: description.title + "趋势峰值",
+      text: ranges[currentRange].label + "，图中最高点为 " + number(peak.point.value, 6) + description.plotUnit + "，记录时间 " + date(peak.point.timestamp) + "。",
+      note
+    }));
+  }
+  function bindChartHover(svg, box, points, description, left) {
+    if (!points.length) return;
     const cursor = svgElement("g", { class: "live-history-crosshair", visibility: "hidden" });
     const vertical = svgElement("path", {}), horizontal = svgElement("path", {}), dot = svgElement("circle", { r: 3 });
     cursor.append(vertical, horizontal, dot); svg.append(cursor);
     const tooltip = node("div", undefined, "live-history-tooltip"); tooltip.hidden = true; tooltip.setAttribute("role", "tooltip"); box.append(tooltip);
-    let selected = null;
+    let selected = null, index = points.length - 1;
+    const reading = hit => (Number.isFinite(hit.point.value) ? number(hit.point.value, 6) + " " + description.plotUnit : "暂无有效值") + "\n" + date(hit.point.timestamp);
+    svg.setAttribute("role", "slider"); svg.setAttribute("tabindex", "0");
+    svg.setAttribute("aria-valuemin", "0"); svg.setAttribute("aria-valuemax", String(index));
+    svg.setAttribute("aria-valuenow", String(index)); svg.setAttribute("aria-valuetext", reading(points[index]));
     function hide() { cursor.setAttribute("visibility", "hidden"); tooltip.hidden = true; selected = null; }
     function move(event) {
       const matrix = svg.getScreenCTM();
       if (!matrix || !points.length) { hide(); return; }
       const position = new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix.inverse());
-      if (!Number.isFinite(position.x) || !Number.isFinite(position.y) || position.x < 34 || position.x > 602 || position.y < 20 || position.y > 168) { hide(); return; }
+      if (!Number.isFinite(position.x) || !Number.isFinite(position.y) || position.x < left || position.x > 602 || position.y < 20 || position.y > 168) { hide(); return; }
       const hit = points.reduce((nearest, point) => Math.abs(point.x - position.x) < Math.abs(nearest.x - position.x) ? point : nearest);
+      show(hit, matrix);
+    }
+    function keys(event) {
+      const target = { ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: points.length - 1 }[event.key];
+      if (!Number.isInteger(target)) return;
+      event.preventDefault();
+      show(points[Math.max(0, Math.min(points.length - 1, target))], svg.getScreenCTM());
+    }
+    function show(hit, matrix) {
+      if (!matrix) return;
       if (selected === hit && !tooltip.hidden) return;
+      index = points.indexOf(hit);
+      const valueText = reading(hit);
+      svg.setAttribute("aria-valuenow", String(index)); svg.setAttribute("aria-valuetext", valueText);
       selected = hit; cursor.setAttribute("visibility", "visible");
       vertical.setAttribute("d", "M" + hit.x.toFixed(2) + " 20V168");
-      horizontal.setAttribute("d", hit.y === null ? "" : "M34 " + hit.y.toFixed(2) + "H602");
+      horizontal.setAttribute("d", hit.y === null ? "" : "M" + left + " " + hit.y.toFixed(2) + "H602");
       dot.setAttribute("visibility", hit.y === null ? "hidden" : "visible");
       if (hit.y !== null) { dot.setAttribute("cx", hit.x); dot.setAttribute("cy", hit.y); }
-      tooltip.textContent = description.title + " · " + (Number.isFinite(hit.point.value) ? number(hit.point.value, 6) + " " + description.plotUnit : "暂无有效值") + "\n" + date(hit.point.timestamp) + "\n" + (description.peak ? "时间桶最高值，时间为该间隔开始时刻。" : "时间桶均值；时间为桶内最近记录，不作插值。");
+      tooltip.textContent = description.title + " · " + valueText + "\n" + bucketNote(description);
       tooltip.hidden = false;
       const anchor = new DOMPoint(hit.x, hit.y ?? 20).matrixTransform(matrix), rect = box.getBoundingClientRect();
       tooltip.style.left = Math.max(8, Math.min(rect.width - tooltip.offsetWidth - 8, anchor.x - rect.left + 12)) + "px";
       tooltip.style.top = Math.max(8, Math.min(rect.height - tooltip.offsetHeight - 8, anchor.y - rect.top - tooltip.offsetHeight - 10)) + "px";
     }
+    svg.addEventListener("keydown", keys); svg.addEventListener("blur", hide); svg.addEventListener("pointerdown", move);
     svg.addEventListener("pointermove", move); svg.addEventListener("pointerleave", hide); window.addEventListener("resize", hide);
     chartCleanup = () => {
+      svg.removeEventListener("keydown", keys); svg.removeEventListener("blur", hide); svg.removeEventListener("pointerdown", move);
       hide(); svg.removeEventListener("pointermove", move); svg.removeEventListener("pointerleave", hide); window.removeEventListener("resize", hide);
       cursor.remove(); tooltip.remove();
     };
   }
+  // 标签独立于伸缩的曲线，展开、窄窗和切换页面时无需监听尺寸或重算坐标。
+  function chartAxes(svg, box, left, bottom, top, start, end, hours) {
+    for (let index = 0; index <= 4; index++) {
+      const value = bottom + (top - bottom) * index / 4;
+      const y = 168 - index * 37;
+      svg.append(svgElement("path", { class: "grid", d: "M" + left + " " + y + "H602" }));
+      const tick = node("span", number(value, left === 65 && top >= 100 ? 0 : 2), "live-y-tick");
+      tick.style.top = y / 2 + "%"; tick.style.right = (100 - left / 6.2) + "%";
+      const stamp = new Date(start + (end - start) * index / 4);
+      const dateLabel = (stamp.getMonth() + 1) + "/" + stamp.getDate();
+      const time = stamp.toLocaleTimeString("zh-CN", { hour12: false, hour: "2-digit", minute: "2-digit" });
+      const label = node("span", index === 4 ? "现在" : hours > 24 ? dateLabel : hours === 24 && !index ? dateLabel + " " + time : time, "live-x-tick");
+      label.style.left = (left + (602 - left) * index / 4) / 6.2 + "%";
+      label.style.transform = "translateX(-" + index * 25 + "%)";
+      box.append(tick, label);
+    }
+  }
   renderChart = function () {
-    syncHistoryRange();
     clearChartHover();
     const description = describeMetric(currentMetric);
     const points = (histories.get(currentMetric + ":" + currentRange) || []).slice(-288);
@@ -475,25 +578,23 @@
     const top = percent ? 100 : Math.ceil(rawStep / base) * base * 4;
     const bottom = signed && samples.some(value => value < 0) ? -top : 0;
     const left = currentMetric.startsWith("ussm_") ? 65 : 34;
-    text("#chartTitle", description.title); text("#chartMeaning", description.meaning);
+    text("#chartTitle", description.title + "趋势"); text("#chartMeaning", description.meaning);
     text("#chartValue", number(description.value, 2) + " " + description.unit);
     text("#chartLimit", (description.state ? description.state + " · " : "") + (Number.isFinite(description.percent) ? "当前占比 " + number(description.percent) + "% · " : "") + "量程 " + bottom + "–" + number(top, 2) + description.plotUnit);
     text("#chartLegend", description.title);
     text("#chartInsight", "采样于 " + date(description.at) + "。" + (description.state && description.state !== "有效" ? description.state + "，等待新样本。" : "") + (description.peak ? "空白表示桌面静止或采集不可用。将尖峰时间与事件记录对照。" : "空白表示缺少有效记录，零值按实际样本展示。"));
     text("#rangeSummary", ranges[currentRange].label + " · " + points.length + " 个历史点");
-    const box = $("#chartContainer"); box.replaceChildren();
+    const box = $("#chartContainer"); box.replaceChildren(); chartStats.replaceChildren();
     if (!points.length) { box.append(node("p", "当前范围尚无该指标的历史记录", "live-empty")); return; }
-    const svg = svgElement("svg", { viewBox: "0 0 620 200", role: "img", "aria-label": description.title + "真实趋势，单位" + description.plotUnit });
-    [0, 1, 2, 3, 4].forEach(index => {
-      const value = bottom + (top - bottom) * index / 4;
-      svg.append(svgElement("path", { class: "grid", d: "M" + left + " " + (168 - index * 37) + "H602" }));
-      const label = svgElement("text", { x: left - 9, y: 171 - index * 37, "text-anchor": "end" }); label.textContent = number(value, left === 65 && top >= 100 ? 0 : 2); svg.append(label);
-    });
+    const svg = svgElement("svg", { viewBox: "0 0 620 200", preserveAspectRatio: "none", role: "img", "aria-label": description.title + "历史读数，单位" + description.plotUnit + "，左右方向键逐点查看" });
     const hours = historyHours[currentRange];
     const end = Date.now(), start = end - hours * 3600000;
+    chartAxes(svg, box, left, bottom, top, start, end, hours);
     const hoverPoints = [], segmentStarts = [];
     const maxGap = description.peak ? 2000 * Math.max(health?.sampleSeconds || 30, Math.ceil(hours * 3600 / 288)) : Infinity;
     let path = "", segment = false, lastPoint = null, lastStamp = null;
+    const baseline = bottom < 0 ? 94 : 168;
+    let area = "", firstX;
     points.forEach(point => {
       const stamp = Date.parse(point.timestamp);
       if (!Number.isFinite(stamp)) { segment = false; return; }
@@ -503,15 +604,23 @@
       if (y === null) { segment = false; return; }
       if (lastStamp !== null && stamp - lastStamp > maxGap) segment = false;
       if (!segment && description.peak) segmentStarts.push([x, y]);
-      path += (segment ? "L" : "M") + x.toFixed(2) + " " + y.toFixed(2) + " "; segment = true; lastPoint = [x, y]; lastStamp = stamp;
+      if (!segment) {
+        if (lastPoint) area += "V" + baseline + "H" + firstX + "Z";
+        firstX = x.toFixed(2);
+      }
+      const command = (segment ? "L" : "M") + x.toFixed(2) + " " + y.toFixed(2) + " ";
+      path += command; area += command; segment = true; lastPoint = [x, y]; lastStamp = stamp;
     });
-    if (path) svg.append(svgElement("path", { class: "curve", d: path }));
+    if (path) {
+      const fill = svgElement("linearGradient", { id: "live-area", x2: "0%", y2: "100%" });
+      fill.append(svgElement("stop", { offset: 0, "stop-opacity": .26 }), svgElement("stop", { offset: 1, "stop-opacity": .015 }));
+      svg.append(fill, svgElement("path", { fill: "url(#live-area)", d: area + "V" + baseline + "H" + firstX + "Z" }), svgElement("path", { class: "curve", d: path }));
+    }
     for (const [x, y] of segmentStarts) svg.append(svgElement("circle", { class: "end-dot", cx: x, cy: y, r: 2 }));
     if (lastPoint) svg.append(svgElement("circle", { class: "end-dot", cx: lastPoint[0], cy: lastPoint[1], r: 3.3 }));
-    const startText = svgElement("text", { x: left, y: 194 }), endText = svgElement("text", { x: 602, y: 194, "text-anchor": "end" });
-    startText.textContent = hours === 1 ? new Date(start).toLocaleTimeString("zh-CN", { hour12: false, hour: "2-digit", minute: "2-digit" }) : new Date(start).toLocaleDateString("zh-CN");
-    endText.textContent = "现在"; svg.append(startText, endText); box.append(svg);
-    bindChartHover(svg, box, hoverPoints, description);
+    box.append(svg);
+    markPeak(svg, box, hoverPoints, description);
+    bindChartHover(svg, box, hoverPoints, description, left);
   };
   async function readHistory() {
     if (activePage !== "overview" || !panelVisible()) return;
@@ -530,9 +639,70 @@
       }
     }
   }
+  // 资源带复用既有指标选择与详情，微图只留本次面板收到的最近 24 个快照。
+  const readings = [];
+  function setupOverview() {
+    $(".window-drag").before($(".navigation-row"));
+    $(".hero").prepend($(".scene-header"));
+    const verdict = $(".verdict>div");
+    verdict.querySelector("h2").after($(".dial-caption"), $(".hero-facts"));
+    $(".hero").after($(".resource-strip"));
+    $(".ranking .section-heading .module-pick").before($(".search"));
+    $(".trend-panel .section-heading .module-pick").before($(".range-switch"));
+    $(".chart-head").before(moreMetrics);
+    $(".chart-toolbar").remove();
+    const info = node("details", undefined, "trend-info");
+    const summary = node("summary");
+    summary.append($("#chartValue"), $("#rangeSummary"), node("span", "指标说明"));
+    info.append(summary, $("#chartMeaning"), $(".chart-head"), $(".chart-insight"));
+    $(".chart-caption").replaceWith(info);
+    $(".app-footer").prepend(healthNode);
+    $(".concept-main").before(healthFailures);
+    const strip = $(".resource-strip");
+    strip.setAttribute("aria-label", "资源趋势与指标详情");
+    for (const [key, label, detail] of [
+      ["commit", "提交内存", "waterline"], ["physical", "物理内存", "waterline"],
+      ["cpu", "处理器", "cpu"], ["gpu_util", "显卡", "gpu"],
+      ["io_read_mb_s", "磁盘读取", "disk"], ["net_down_mb_s", "网络下载", "network"]
+    ]) {
+      const cell = node("div", undefined, "reading");
+      const pick = node("button", undefined, "resource");
+      pick.dataset.metric = key;
+      pick.title = "查看" + label + "趋势";
+      const graph = svgElement("svg", {viewBox:"0 0 76 24", "aria-hidden":true});
+      const line = svgElement("path", {});
+      graph.append(line);
+      const more = node("button", undefined, "reading-more");
+      more.dataset.detail = detail;
+      more.title = "查看" + label + "详情";
+      const value = key === "physical" ? $("#liveMemoryPercent") : node("strong", "—");
+      if (key === "physical") more.append($("#liveMemoryBytes"));
+      pick.append(node("span", label), value, graph);
+      cell.append(pick, more);
+      readings.push({ key, line, value, more, samples:[] });
+      strip.append(cell);
+    }
+    strip.querySelectorAll(":scope>button").forEach(button => button.remove());
+    $(".hero-facts>div:last-child").remove();
+    markButtons("[data-metric]", "metric", currentMetric);
+  }
+  function updateSpark(reading, timestamp, value) {
+    if (!timestamp || reading.stamp === timestamp) return;
+    reading.stamp = timestamp;
+    const { samples, line } = reading;
+    samples.push(value);
+    if (samples.length > 24) samples.shift();
+    const valid = samples.filter(Number.isFinite);
+    if (valid.length < 2) { line.removeAttribute("d"); return; }
+    const low = Math.min(...valid), span = Math.max(...valid) - low;
+    const path = samples.map((v, i) => Number.isFinite(v) ?
+      (Number.isFinite(samples[i-1]) ? "L" : "M") + (i * 76 / (samples.length - 1)).toFixed(1) +
+      " " + (span ? 21 - 18 * (v - low) / span : 12).toFixed(1) : "").join("");
+    line.setAttribute("d", path);
+  }
   function updateReadoutNumbers() {
     const sample = newestReadout();
-    text(".resource[data-detail='cpu'] strong", percentText(sample?.cpuPercent));
+    text(".resource[data-metric='cpu'] strong", percentText(sample?.cpuPercent));
     text("#liveMemoryPercent", percentText(sample?.memoryPercent));
     text("#liveMemoryBytes", number(sample?.memoryUsedGb) + " / " + number(sample?.memoryTotalGb) + " GB");
   }
@@ -562,17 +732,29 @@
     facts[0].textContent = number(value?.commitUsedGb) + " / " + number(value?.commitLimitGb) + " GB";
     const dial = $(".instrument-dial");
     mainFluid.setRatio(ratio);
-    const caption = dial.querySelector(".dial-caption strong"); if (caption) caption.textContent = ratio === null ? "—" : percentText(ratio);
+    const caption = $(".dial-caption strong");
+    caption.textContent = number(ratio);
+    if (ratio !== null) caption.append(node("small", "%"));
     dial.setAttribute("aria-label", "提交内存占用 " + percentText(ratio) + (stale ? "，旧采样" : ""));
     dial.setAttribute("title", "提交 " + number(value?.commitUsedGb) + " / " + number(value?.commitLimitGb) + " GB，采样于 " + date(value?.timestamp));
-    const showResource = (key, amount, note) => { text(".resource[data-detail='" + key + "'] strong", amount); text(".resource[data-detail='" + key + "'] span:last-child", note); };
-    showResource("cpu", percentText(newestReadout()?.cpuPercent), "单核峰值 " + metricText("cpu_max_core"));
-    updateReadoutNumbers();
-    showResource("gpu", metricText("gpu_util"), metricText("gpu_temp") + " · 显存 " + metricText("gpu_mem_used"));
     const read = metric("io_read_mb_s")?.value, write = metric("io_write_mb_s")?.value;
     const throughput = Number.isFinite(read) && Number.isFinite(write) ? read + write : null;
-    showResource("disk", number(throughput) + " " + (metric("io_read_mb_s")?.unit || "MB/s"), "盘温 " + metricText("disk_temp_c"));
-    showResource("network", metricText("net_down_mb_s"), "上传 " + metricText("net_up_mb_s"));
+    const notes = {
+      commit: number(value?.commitUsedGb) + " / " + number(value?.commitLimitGb) + " GB",
+      cpu: "单核峰值 " + metricText("cpu_max_core"),
+      gpu_util: metricText("gpu_temp") + " · 显存 " + metricText("gpu_mem_used"),
+      io_read_mb_s: "读写合计 " + number(throughput) + " MB/s",
+      net_down_mb_s: "上传 " + metricText("net_up_mb_s")
+    };
+    for (const reading of readings) {
+      const { key, more } = reading;
+      if (key !== "physical") more.textContent = notes[key];
+      if (key === "commit") reading.value.textContent = percentText(percent);
+      else if (key !== "cpu" && key !== "physical") reading.value.textContent = metricText(key);
+      const sample = describeMetric(key);
+      updateSpark(reading, value?.timestamp, key === "commit" || key === "physical" ? sample.percent : sample.value);
+    }
+    updateReadoutNumbers();
     Object.assign(details, {
       waterline: { title: "提交内存", text: "当前 " + number(value?.commitUsedGb) + " / " + number(value?.commitLimitGb) + " GB，占 " + number(percent) + "%；物理内存 " + number(value?.memoryUsedGb) + " / " + number(value?.memoryTotalGb) + " GB。", note: "采样于 " + date(value?.timestamp) + "。单次高水位不能证明泄漏。" },
       cpu: { title: "处理器", text: "整机 CPU " + number(value?.cpuPercent) + "%，单核峰值 " + metricText("cpu_max_core") + "。", note: "整机占比按全部逻辑核心归一化。首次差分或采集失败时显示未知。" },
@@ -765,7 +947,9 @@
     else notice.append(node("h3", "暂无观察事件"), node("p", "新版开始运行后在此积累记录。"));
     $(".timeline").replaceChildren(...events.slice(1, 4).map(event => {
       const row = node("li");
-      row.append(node("time", date(event.timestamp)), node("strong", event.title));
+      const time = node("time", date(event.timestamp).replace(/^\d+\//, "").slice(0, -3) || "未知");
+      time.title = date(event.timestamp);
+      row.append(time, node("strong", event.title));
       return row;
     }));
   }
@@ -1602,7 +1786,7 @@
   text("#events .page-title p:last-of-type", "按范围查看资源提醒、后台异常和操作结果。");
   text("#events .page-title h2", "事件与处置记录");
   text("#events .event-toolbar h3", "最近记录");
-  $(".resource-strip").querySelectorAll("svg").forEach(element => element.remove());
+  setupOverview();
   text("#detailDialog .overline", "观察详情");
   processes.splice(0); applyUsage(null); applyEvents(null, "overview"); renderEvents();
   applyActions(null); applyHealth(null); applySnapshot(null); renderChart();

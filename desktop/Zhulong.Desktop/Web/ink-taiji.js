@@ -46,6 +46,15 @@ function createFluidTaiji(svg) {
   const rotor = svg.querySelector(".taiji-spirit");
   const [, fish, inkEye, paperEye] = rotor.children;
   const waves = Array.from(svg.querySelectorAll(".fluid-wave"));
+  // 外圈表示提交占比，刻度静止，沿用原鱼身的读数和交互。
+  const ring = document.createElementNS(svg.namespaceURI, "g");
+  ring.classList.add("dial-ring");
+  ring.innerHTML = '<circle r="57"/><circle r="54" stroke-dasharray=".45 2.3774" stroke-width="1.9"/>' +
+    '<circle r="53" stroke-dasharray=".6 13.276" stroke-width="4"/>' +
+    '<circle r="47"/><circle class="dial-arc" r="47" pathLength="100" transform="rotate(-90)"/>' +
+    '<circle class="dial-tip" cy="-47" r="2.6"/>';
+  ring.setAttribute("transform", "translate(60 60)");
+  svg.append(ring);
   let target = null, shown = 50, heat = 0, hovered = false, visible = false;
   let frame = 0, lastTime = 0;
 
@@ -114,6 +123,8 @@ function createFluidTaiji(svg) {
       if (target === null && value !== null) shown = value;
       target = value;
       svg.dataset.missing = String(value === null);
+      ring.querySelector(".dial-arc").setAttribute("stroke-dasharray", (value ?? 0) + " 100");
+      ring.lastElementChild.setAttribute("transform", "rotate(" + (value ?? 0) * 3.6 + ")");
       sync();
     },
     setMotion(allowed, over) {

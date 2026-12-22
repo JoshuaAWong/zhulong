@@ -365,7 +365,7 @@ public sealed class RuntimeHost : IDisposable
                 foreach (var sensor in board) metrics[sensor.Name] = sensor;
                 return snapshot with { Metrics = metrics };
             case "history":
-                if(metric is null || (hours is not (24 or 168 or 720) && (hours!=1 || metric!=DesktopFrameMonitor.MetricName)))
+                if(metric is null || hours is not (1 or 24 or 168 or 720))
                     throw new ArgumentException("不支持的历史查询。");
                 return await Task.Run(()=>new {points=store.History(metric,hours)},stopped.Token);
             case "events":return await Task.Run(()=>new {events=store.Events(hours)},stopped.Token);

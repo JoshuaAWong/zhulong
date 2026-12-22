@@ -268,6 +268,16 @@ internal static class DesktopSelfTests
         var savedText=File.ReadAllText(settings.PathName);File.WriteAllText(settings.PathName,"{\"UnexpectedSetting\":true}");
         rejected=false;try{settings.Load();}catch(JsonException){rejected=true;}
         check(rejected,"未知配置字段不得静默忽略");File.WriteAllText(settings.PathName,savedText);
+        using(var historyHost = new DataHub(Path.Combine(test, "hour-history")))
+        {
+            var result = historyHost.QueryAsync("history", "cpu", 1).GetAwaiter().GetResult();
+            var series = JsonSerializer.SerializeToElement(result).GetProperty("points");
+            check(series.GetArrayLength() == 0, "普通指标支持一小时只读查询，空库不生成演示点");
+            var invalidRange = false;
+            try { historyHost.QueryAsync("history", "cpu", 2).GetAwaiter().GetResult(); }
+            catch (ArgumentException) { invalidRange = true; }
+            check(invalidRange, "不在面板时间范围内的查询仍须拒绝");
+        }
         using(var host=new DataHub(Path.Combine(test,"host")))
         {host.PauseFiveMinutes();check(host.Paused&&host.Muted,"暂停自动通道时仍保留监控并临时静音");host.Resume();check(!host.Paused&&!host.Muted,"恢复应解除自动暂停与临时静音");host.StopAsync().GetAwaiter().GetResult();rejected=false;try{host.ExecuteConfirmedAsync("none");}catch(InvalidOperationException){rejected=true;}check(rejected,"退出开始后不能再登记手动动作");}
         var manualDir=Path.Combine(test,"manual-service");new SettingsStore(manualDir).Save(new RuntimeSettings{RestartServices=["FixtureService"]});

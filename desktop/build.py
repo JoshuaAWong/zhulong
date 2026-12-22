@@ -12,7 +12,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parent.parent
 PROJECT = ROOT / "desktop" / "Zhulong.Desktop"
 WEB_SOURCE = PROJECT / "Web"
-VERSION = "0.3.39"
+VERSION = "0.3.40"
 
 
 def main():
@@ -43,7 +43,6 @@ def main():
         shutil.copy2(WEB_SOURCE / "assets" / name, assets / name)
     shutil.copy2(PROJECT / "Assets" / "zhulong-next.png", assets / "zhulong-next.png")
     html = html.replace('href="assets/zhulong-coiled-mark.svg" type="image/svg+xml"', 'href="assets/zhulong-next.png" type="image/png"')
-    html = re.sub(r'(<span class="brand-seal"[^>]*>).*?(</span>)', r'\1<img src="assets/zhulong-next.png" alt="" aria-hidden="true">\2', html, flags=re.S)
     for name in ("live.js", "live.css", "portal.js"):
         shutil.copy2(PROJECT / "Web" / name, web / name)
     html = html.replace("</head>", '<link rel="stylesheet" href="live.css"><script src="portal.js" defer></script><script src="live.js" defer></script></head>')

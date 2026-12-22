@@ -53,7 +53,7 @@ function animateChange(element) {
 }
 function updateThemeLabel() {
   const light = root.dataset.theme === "light";
-  $("#themeLabel").textContent = light ? "日间" : "夜间";
+  $("#themeLabel").textContent = light ? "夜间" : "日间";
   $("#themeToggle").setAttribute("aria-label", light ? "切换为夜间" : "切换为日间");
 }
 function chooseDirection(name) {
