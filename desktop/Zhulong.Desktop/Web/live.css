@@ -359,7 +359,31 @@ html[data-live] #usage .usage-layout { margin:16px 0 10px; gap:18px; }
 html[data-live] #usage .live-quota { margin:12px 0; padding:16px 18px; }
 html[data-live] #events .event-toolbar { padding-bottom:8px; }
 html[data-live] #events .event-list { min-height:0; max-height:clamp(240px,calc(100dvh - 230px),640px); overflow:auto; padding:4px; }
-html[data-live] #events .event-item { padding:13px 8px; }
+html[data-live] #events .event-item {
+  display:grid;grid-template-columns:142px 26px minmax(0,1fr);align-items:start;gap:13px;
+  padding:15px 10px;border-radius:0;border-bottom:1px solid var(--line);background:none;
+  font:13px/1.65 var(--body);font-variant-numeric:tabular-nums;overflow-wrap:anywhere;
+}
+html[data-live] #events .event-item time { font:12px/25px var(--body);color:var(--muted) }
+html[data-live] #events .event-item h3,.stall-details strong { font:600 14px/25px var(--body);color:var(--ink) }
+html[data-live] #events .event-item p { margin:4px 0 0;font:13px/1.7 var(--body);white-space:pre-line }
+.stall-details summary { display:flex;align-items:center;flex-wrap:wrap;gap:5px 16px;cursor:pointer;list-style:none }
+.stall-details summary::after { content:"采样详情　⌄";margin-left:auto;color:var(--primary);font-size:12px }
+.stall-details[open] summary::after { content:"收起详情　⌃" }
+.stall-details summary:hover::after { text-decoration:underline }
+.stall-gap { color:var(--primary);font-weight:600 }
+.stall-high { border-left:2px solid var(--accent);padding-left:9px;color:var(--ink) }
+.stall-details dl { display:grid;grid-template-columns:max-content minmax(0,1fr);gap:6px 24px;margin:12px 0 0;padding:14px 18px;background:var(--soft);border-radius:5px;font-family:var(--body) }
+.stall-details dt { color:var(--muted) }
+.stall-details dd { margin:0;white-space:pre-line }
+@media(max-width:760px) {
+  html[data-live] #events .event-item { grid-template-columns:26px minmax(0,1fr);gap:3px 8px }
+  html[data-live] #events .event-item time { grid-column:2 }
+  html[data-live] #events .event-item .small-seal { grid-area:1/1 }
+  html[data-live] #events .event-item>div { grid-column:1/-1 }
+  .stall-details dl { grid-template-columns:minmax(0,1fr);gap:0;padding:10px }
+  .stall-details dd:not(:last-child) { margin-bottom:8px }
+}
 @media(max-width:919px) { html[data-live] #events .event-list { max-height:none; } }
 
 @media(min-width:1360px) and (min-height:740px) {

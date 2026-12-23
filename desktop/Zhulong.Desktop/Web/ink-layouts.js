@@ -23,19 +23,21 @@ function selectModule(name) {
     panel.classList.toggle("is-selected", selected);
     const button = panel.querySelector(".module-pick");
     button.setAttribute("aria-pressed", String(selected));
+    button.title = selected ? "取消关注" : "关注" + panel.dataset.module;
     button.textContent = selected ? "已关注" : "关注";
   });
-  $("#selectionStatus").textContent = `当前关注：${name}`;
+  $("#selectionStatus").textContent = name ? `当前关注：${name}` : "当前未关注任何模块";
 }
 document.addEventListener("click", event => {
   const button = event.target.closest("button");
   if (button?.dataset.layoutChoice) chooseLayout(button.dataset.layoutChoice);
   const panel = event.target.closest("[data-module]");
-  if (panel && (button || event.target.matches("input"))) selectModule(panel.dataset.module);
+  if (panel && button?.matches(".module-pick")) {
+    selectModule(panel.classList.contains("is-selected") ? null : panel.dataset.module);
+  }
   if (button?.matches(".process,.resource")) {
     all(button.matches(".process") ? ".process" : ".resource").forEach(item => item.classList.toggle("is-inspected", item === button));
   }
-  if (button?.dataset.page || button?.dataset.go) $("#selectionStatus").textContent = "当前关注：" + $(".is-selected[data-module]").dataset.module;
 });
 $("#themeToggle").addEventListener("click", syncLayoutLabel);
 $("#sceneToggle").addEventListener("click", syncLayoutLabel);

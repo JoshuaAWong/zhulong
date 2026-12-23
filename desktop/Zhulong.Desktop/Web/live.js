@@ -423,12 +423,89 @@
       text: "PID " + item.pid + "；提交 " + number(item.memory, 2) + " GB；工作集 " + number(item.workingSet, 2) + " GB；整机 CPU " + number(item.cpu) + "%；读取 " + number(item.read) + " / 写入 " + number(item.write) + " MB/s。",
       note: (item.path ? "路径：" + item.path + "。" : "路径暂不可读。") + "采样于 " + date(latest?.timestamp) + "。进程处置需经过白名单和原生确认。" });
   }, true);
+  // 已存的卡顿现场是 StallWindow 生成的文本。这里只筛选摘要，未知格式保留在详情中。
+  function stallReport(item) {
+    if (item.title !== "卡顿现场") return null;
+    const parts = (item.text || "").split("。").map(s => s.trim()).filter(Boolean);
+    const trigger = parts[0]?.match(/^(?:交互桌面呈现间隔 ([\d.]+) ms|手动标记)$/);
+    const caption = trigger?.[1] ? "帧间隔 " + trigger[1] + " ms" : trigger?.[0] || "";
+    if (trigger) parts.shift();
+    const rows = [], peaks = new Map();
+    let minFree = Infinity;
+    // 单次峰值只作为查看线索，不代替持续告警，也不据此判定卡顿原因。
+    function high(label, raw, limit, unit) {
+      if (Number(raw) >= limit && Number(raw) > (peaks.get(label)?.value ?? -1))
+        peaks.set(label, { value: Number(raw), text: label + " " + raw + unit });
+    }
+    for (const part of parts) {
+      if (part.startsWith("各采样区间平均耗时和瞬时队列的峰值：")) {
+        for (const disk of part.split("：")[1].split("；")) {
+          const m = disk.match(/^盘(\d+) 读 ([\d.]+|—) \/ 写 ([\d.]+|—) ms，队列 (\d+)$/);
+          if (!m) { rows.push(["磁盘", disk]); continue; }
+          const [, id, read, write, queue] = m, name = "盘 " + id;
+          high(name + " 读取", read, 50, " ms");
+          high(name + " 写入", write, 50, " ms");
+          high(name + " 队列", queue, 4, "");
+          rows.push([name + " 峰值", "读 " + read + " ms　写 " + write + " ms　队列 " + queue]);
+        }
+        continue;
+      }
+      const phase = part.match(/^(最近读数（[^）]+）|标记[前后]峰值)\s*(CPU .+)$/);
+      const top = part.match(/^([\d:]+) 完整采样 (CPU|I\/O)首位 (.+) ([\d.]+) (%|MB\/s)$/);
+      const paging = part.match(/^分页读入峰值 ([\d.]+|—) 页\/秒$/);
+      if (phase) {
+        const [metrics, foreground] = phase[2].split("，前台 ");
+        high("CPU", metrics.match(/^CPU ([\d.]+)%/)?.[1], 70, "%");
+        high("最忙核", metrics.match(/最忙核 ([\d.]+)%/)?.[1], 95, "%");
+        const free = metrics.match(/可用(?:物理)?内存 ([\d.]+) GiB/);
+        if (free) minFree = Math.min(minFree, Number(free[1]));
+        rows.push([phase[1], metrics.replace(/[，、]/g, "　")]);
+        if (foreground) rows.push(["前台", foreground]);
+      } else if (top) {
+        const [, time, metric, name, value, unit] = top;
+        const suffix = unit === "%" ? "%" : " MB/s";
+        high(name + " " + metric, value, metric === "CPU" ? 20 : 100, suffix);
+        rows.push([metric + " 首位", name + "　" + value + suffix + "　完整采样 " + time]);
+      } else if (paging) {
+        high("分页读入", paging[1], 5000, " 页/秒");
+        rows.push(["分页读入峰值", paging[1] + " 页/秒"]);
+      } else if (part.startsWith("标记前还出现过 ")) {
+        rows.push(["此前前台", part.slice("标记前还出现过 ".length).replaceAll("、", "\n")]);
+      } else if (part.startsWith("覆盖 ")) rows.push(["实际覆盖", part.slice(3)]);
+      else rows.push([part.startsWith("标记前后") ? "采样范围" : "记录", part]);
+    }
+    const highlights = Array.from(peaks.values(), p => p.text);
+    if (minFree <= 2) highlights.unshift("可用内存仅 " + minFree + " GiB");
+    return { caption, rows, highlights };
+  }
+  function stallDetails(report, item, open) {
+    const details = node("details", undefined, "stall-details");
+    details.dataset.stamp = item.timestamp;
+    const summary = node("summary");
+    summary.append(node("strong", item.title));
+    if (report.caption) summary.append(node("span", report.caption, "stall-gap"));
+    for (const text of report.highlights) summary.append(node("span", text, "stall-high"));
+    details.append(summary);
+    function fill() {
+      const grid = node("dl");
+      for (const [label, value] of report.rows) grid.append(node("dt", label), node("dd", value));
+      details.append(grid);
+    }
+    if (open) { fill(); details.open = true; }
+    else details.addEventListener("toggle", fill, { once: true });
+    return details;
+  }
   renderEvents = function (filter = "all") {
-    const list = $("#eventList"); list.replaceChildren();
+    const list = $("#eventList");
+    const expanded = new Set(all("#eventList .stall-details[open]").map(el => el.dataset.stamp));
+    list.replaceChildren();
     events.filter(item => filter === "all" || item.level === filter).forEach(item => {
       const article = node("article", undefined, "event-item");
       article.append(node("time", date(item.timestamp)), node("span", item.level === "error" ? "警" : item.level === "warning" ? "慎" : "记", "small-seal"));
-      const copy = node("div"); copy.append(node("h3", item.title), node("p", item.text)); article.append(copy); list.append(article);
+      const copy = node("div"), report = stallReport(item);
+      if (report?.rows.length) copy.append(stallDetails(report, item, expanded.has(String(item.timestamp))));
+      else copy.append(node("h3", item.title), node("p", item.text));
+      article.append(copy); list.append(article);
     });
     if (!list.children.length) list.append(node("p", "当前范围没有观察事件", "live-empty"));
   };
@@ -943,7 +1020,16 @@
     if (page !== "overview") return;
     text(".notes .section-subtitle", "提醒、操作与结果分别留档");
     const notice = $(".notice"); notice.replaceChildren();
-    if (events.length) { notice.append(node("time", date(events[0].timestamp)), node("h3", events[0].title), node("p", events[0].text)); }
+    if (events.length) {
+      const item = events[0], report = stallReport(item);
+      notice.append(node("time", date(item.timestamp)), node("h3", [item.title, report?.caption].filter(Boolean).join(" · ")));
+      if (!report) notice.append(node("p", item.text));
+      else if (report.highlights.length) {
+        const lines = report.highlights.slice(0, 2);
+        if (report.highlights.length > 2) lines.push("另 " + (report.highlights.length - 2) + " 项");
+        notice.append(node("p", lines.join(" · ")));
+      }
+    }
     else notice.append(node("h3", "暂无观察事件"), node("p", "新版开始运行后在此积累记录。"));
     $(".timeline").replaceChildren(...events.slice(1, 4).map(event => {
       const row = node("li");

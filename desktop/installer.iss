@@ -6,10 +6,10 @@
   #define OutputDir "..\dist"
 #endif
 #ifndef AppVersion
-  #define AppVersion "0.3.41"
+  #define AppVersion "0.3.42"
 #endif
 #ifndef VersionInfoNumber
-  #define VersionInfoNumber "0.3.41.0"
+  #define VersionInfoNumber "0.3.42.0"
 #endif
 
 [Setup]
