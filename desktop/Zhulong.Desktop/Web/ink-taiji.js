@@ -56,7 +56,7 @@ function createFluidTaiji(svg) {
   ring.setAttribute("transform", "translate(60 60)");
   svg.append(ring);
   let target = null, shown = 50, heat = 0, hovered = false, visible = false;
-  let frame = 0, lastTime = 0;
+  let rotation = null, breathing = null, frame = 0, lastTime = 0;
 
   function draw() {
     const lower = radius * shown / 100, upper = radius - lower;
@@ -72,7 +72,22 @@ function createFluidTaiji(svg) {
       return outer + `a${lower + bend * upper / radius} ${lower} 0 0 1 0 ${-2 * lower}` +
         `a${upper + bend * lower / radius} ${upper} 0 0 0 0 ${-2 * upper}Z`;
     }
-    fish.setAttribute("d", contour(heat * 3 * Math.min(lower, upper) / (radius / 2)));
+    fish.setAttribute("d", contour(0));
+    if (visible && target !== null && eye > 0) {
+      const amplitude = (2 + heat * 3) * Math.min(lower, upper) / (radius / 2);
+      const frames = [-amplitude, amplitude].map(bend => ({ d: 'path("' + contour(bend) + '")' }));
+      if (breathing) breathing.effect.setKeyframes(frames);
+      else breathing = fish.animate(frames, { duration:1800, direction:"alternate", iterations:Infinity, easing:"ease-in-out" });
+    } else {
+      breathing?.cancel();
+      breathing = null;
+    }
+    if (visible && target !== null) {
+      if (!rotation) rotation = rotor.animate([{ transform:"rotate(0deg)" }, { transform:"rotate(360deg)" }],
+        { duration:60000, iterations:Infinity, easing:"linear" });
+      else if (rotation.playState !== "running") rotation.play();
+      rotation.updatePlaybackRate(taijiRate(shown) * (1 + heat * 2));
+    } else if (rotation?.playState === "running") rotation.pause();
   }
 
   function approach(from, to, elapsed, seconds) {
