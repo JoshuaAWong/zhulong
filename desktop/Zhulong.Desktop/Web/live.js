@@ -435,7 +435,7 @@
     // 单次峰值只作为查看线索，不代替持续告警，也不据此判定卡顿原因。
     function high(label, raw, limit, unit) {
       if (Number(raw) >= limit && Number(raw) > (peaks.get(label)?.value ?? -1))
-        peaks.set(label, { value: Number(raw), text: label + " " + raw + unit });
+        peaks.set(label, { value: Number(raw), score: Number(raw) / limit, text: label + " " + raw + unit });
     }
     for (const part of parts) {
       if (part.startsWith("各采样区间平均耗时和瞬时队列的峰值：")) {
@@ -474,7 +474,9 @@
       } else if (part.startsWith("覆盖 ")) rows.push(["实际覆盖", part.slice(3)]);
       else rows.push([part.startsWith("标记前后") ? "采样范围" : "记录", part]);
     }
-    const highlights = Array.from(peaks.values(), p => p.text);
+    const highlights = Array.from(peaks.values())
+      .sort((a, b) => b.score - a.score || (a.text < b.text ? -1 : a.text > b.text ? 1 : 0))
+      .map(p => p.text);
     if (minFree <= 2) highlights.unshift("可用内存仅 " + minFree + " GiB");
     return { caption, rows, highlights };
   }
