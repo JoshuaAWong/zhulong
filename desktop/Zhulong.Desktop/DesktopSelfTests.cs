@@ -61,6 +61,13 @@ internal static class DesktopSelfTests
         try
         {
             var now = DateTimeOffset.UtcNow;
+            var navigation = new KimiSubscriptionPages.QuotaNavigation();
+            navigation.Loaded(1);
+            navigation.Start("https://www.kimi.com/settings/subscription?tab=quota", 2);
+            navigation.Loaded(1);
+            Check(!navigation.Ready.IsCompleted, "复用后台订阅页时旧文档和迟到的加载事件不能放行读取");
+            navigation.Loaded(2);
+            Check(navigation.Ready.IsCompletedSuccessfully, "本轮订阅文档就绪后才读取额度");
             var monthReset = now.ToLocalTime().AddDays(19).ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture);
             var monthly = KimiSubscriptionText.Parse(JsonSerializer.Serialize(new { state = "ok", used = 0d, reset = monthReset }));
             Check(monthly is { State: "ok", UsedPercent: 0 } && monthly.ResetsAt?.ToString("yyyy-MM-dd HH:mm",

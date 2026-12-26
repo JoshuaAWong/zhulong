@@ -20,6 +20,7 @@ internal sealed partial class KimiSubscriptionPages(string dataDirectory)
         public TaskCompletionSource Finished { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
     readonly Dictionary<string, Session> inUse = new(StringComparer.Ordinal);
+    readonly Dictionary<string, Window> idlePages = new(StringComparer.Ordinal);
     readonly HashSet<string> removed = new(StringComparer.Ordinal);
     readonly Dictionary<string, (long Time, KimiSubscriptionReading Reading)> confirmedReadings = new(StringComparer.Ordinal);
     readonly string pairs = Path.Combine(dataDirectory, "kimi-subscription-pairs");
@@ -56,6 +57,8 @@ internal sealed partial class KimiSubscriptionPages(string dataDirectory)
         Application.Current.Dispatcher.VerifyAccess();
         removed.Add(id);
         var prefix = Prefix(id);
+        foreach (var profile in idlePages.Keys.Where(p => p.StartsWith(prefix, StringComparison.Ordinal)).ToArray())
+            idlePages[profile].Close();
         var active = inUse.Where(x => x.Key.StartsWith(prefix, StringComparison.Ordinal)).Select(x => x.Value).ToArray();
         foreach (var session in active) session.Stop.Cancel();
         if (!Directory.Exists(pairs)) return;
@@ -103,10 +106,20 @@ internal sealed partial class KimiSubscriptionPages(string dataDirectory)
         inUse.Add(profile, session);
         // 官网页面壳可能先就绪，再等十余秒才填入实际额度，须给稳定读数留出时间。
         if (!interactive) lifetime.CancelAfter(TimeSpan.FromSeconds(30));
-        using var view = new WebView2();
-        var window = new Window { Width = 920, Height = 720, Title = "烛龙 · Kimi 官方订阅页", ShowInTaskbar = false };
+        // 仅同一配置的后台读取复用窗口。人工核对必须独占原配置并使用可见的新窗口。
+        idlePages.Remove(profile, out var cached);
+        if (interactive && cached is not null)
+        {
+            cached.Close();
+            cached = null;
+        }
+        var window = cached ?? new Window { Width = 920, Height = 720, Title = "烛龙 · Kimi 官方订阅页", ShowInTaskbar = false };
+        var view = cached is null ? new WebView2() : (WebView2)window.Content;
+        if (cached is null)
+            window.Closed += (_, _) => { idlePages.Remove(profile); view.Dispose(); };
         var closed = false;
-        window.Closed += (_, _) => { closed = true; lifetime.Cancel(); };
+        void OnClosed(object? sender, EventArgs args) { closed = true; lifetime.Cancel(); }
+        window.Closed += OnClosed;
         var result = new TaskCompletionSource<KimiSubscriptionReading>(TaskCreationOptions.RunContinuationsAsynchronously);
         var check = new Button { Content = "确认账号并关联", Padding = new Thickness(12, 5, 12, 5), IsEnabled = false };
         var hint = new TextBlock { VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap };
@@ -133,7 +146,7 @@ internal sealed partial class KimiSubscriptionPages(string dataDirectory)
                 shell.Children.Add(view);
                 window.Content = shell;
             }
-            else
+            else if (cached is null)
             {
                 window.ShowActivated = false;
                 window.WindowStyle = WindowStyle.None;
@@ -144,12 +157,13 @@ internal sealed partial class KimiSubscriptionPages(string dataDirectory)
             }
             window.Show();
             var ct = lifetime.Token;
-            var core = await OpenOfficialViewAsync(view, profile, interactive, ct);
+            var core = cached is null ? await OpenOfficialViewAsync(view, profile, interactive, ct) :
+                view.CoreWebView2 ?? throw new InvalidOperationException("后台订阅页已失效");
             // 可见窗口允许重新登录；只有亲自核对后才重新启用这个配置。
             if (interactive) RevokeConfirmations(profile);
-            core.Navigate(QuotaPage);
             if (!interactive)
             {
+                await NavigateQuotaAsync(core, ct);
                 // 官网额度可在图片等资源加载结束前就绪；从导航开始核验当前页面和稳定读数。
                 KimiSubscriptionReading? previous = null;
                 long? firstStableMonth = null;
@@ -169,7 +183,21 @@ internal sealed partial class KimiSubscriptionPages(string dataDirectory)
                             lastStableReading = reading;
                             firstStableMonth ??= Stopwatch.GetTimestamp();
                             if (reading == previous && reading.IsComplete(now) ||
-                                Stopwatch.GetElapsedTime(firstStableMonth.Value) >= TimeSpan.FromSeconds(3)) return reading;
+                                Stopwatch.GetElapsedTime(firstStableMonth.Value) >= TimeSpan.FromSeconds(3))
+                            {
+                                try
+                                {
+                                    window.Hide();
+                                    await core.TrySuspendAsync().WaitAsync(ct);
+                                    ct.ThrowIfCancellationRequested();
+                                    idlePages.Add(profile, window);
+                                }
+                                catch (Exception error) when (IsPageError(error))
+                                {
+                                    // 隐藏或挂起失败时释放窗口，仍返回本轮已确认的额度。
+                                }
+                                return reading;
+                            }
                         }
                         else if (reading == previous && !HasMonth(lastStableReading, now))
                             lastStableReading = reading;
@@ -178,6 +206,7 @@ internal sealed partial class KimiSubscriptionPages(string dataDirectory)
                     await Task.Delay(850, ct);
                 }
             }
+            core.Navigate(QuotaPage);
             check.Click += async (_, _) =>
             {
                 check.IsEnabled = false;
@@ -207,9 +236,45 @@ internal sealed partial class KimiSubscriptionPages(string dataDirectory)
         catch (Exception error) when (IsPageError(error)) { return new("unavailable"); }
         finally
         {
-            if (!closed) window.Close();
+            window.Closed -= OnClosed;
+            if (!closed && !idlePages.ContainsKey(profile)) window.Close();
             inUse.Remove(profile);
             session.Finished.TrySetResult();
+        }
+    }
+
+    // 复用时旧文档仍可执行脚本，必须等本轮导航的 DOM 就绪再读，不能只按网址判断。
+    internal sealed class QuotaNavigation
+    {
+        readonly TaskCompletionSource ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        ulong? navigation = null;
+        public Task Ready => ready.Task;
+        public void Start(string uri, ulong id)
+        {
+            if (uri == QuotaPage) navigation = id;
+        }
+        public void Loaded(ulong id)
+        {
+            if (id == navigation) ready.TrySetResult();
+        }
+    }
+
+    static async Task NavigateQuotaAsync(CoreWebView2 core, CancellationToken token)
+    {
+        var page = new QuotaNavigation();
+        void Starting(object? sender, CoreWebView2NavigationStartingEventArgs e) => page.Start(e.Uri, e.NavigationId);
+        void Loaded(object? sender, CoreWebView2DOMContentLoadedEventArgs e) => page.Loaded(e.NavigationId);
+        core.NavigationStarting += Starting;
+        core.DOMContentLoaded += Loaded;
+        try
+        {
+            core.Navigate(QuotaPage);
+            await page.Ready.WaitAsync(token);
+        }
+        finally
+        {
+            core.NavigationStarting -= Starting;
+            core.DOMContentLoaded -= Loaded;
         }
     }
 
