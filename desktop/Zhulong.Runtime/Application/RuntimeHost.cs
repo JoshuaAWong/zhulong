@@ -29,7 +29,8 @@ public sealed class RuntimeHost : IDisposable
     readonly UssmPressure pressure = new();
     UssmReview? review;
     double pressureUntil;
-    readonly StallWindow stallWindow = new();
+    readonly StallWindow stallWindow;
+    readonly StallEvidence evidence = new();
     readonly StallIoSampler stallIo = new();
     ForegroundId? lastForeground;
     readonly RuleEngine rules;
@@ -78,11 +79,15 @@ public sealed class RuntimeHost : IDisposable
     public RuntimeHost(string directory, Func<string, string, CancellationToken, Task<KimiSubscriptionReading>>? readKimiSubscription = null)
     {
         this.directory=directory;Directory.CreateDirectory(directory);
-        desktopFrames.LongFrame += stallWindow.Frame;
+        stallWindow = new(evidence.Describe);
+        desktopFrames.Frame += stallWindow.Frame;
         Settings=new SettingsStore(directory).Load();
         store=new(Path.Combine(directory,"monitor.db"));monitor=new(Settings);rules=new(Settings);
         actions=new(Settings,statePath:Path.Combine(directory,"actions.json"),audit:result=>
-        { Record(new(DateTimeOffset.UtcNow,"处置 · "+result.Action,result.Target+" · "+result.Status+" · "+result.Detail,result.Status=="ok"?"info":"warning","action"));return Task.CompletedTask; });
+        {
+            if (result.Action == "mem_trim" && result.Status == "trimmed")
+                evidence.Trimmed(Stopwatch.GetTimestamp(), result.Target);
+            Record(new(DateTimeOffset.UtcNow,"处置 · "+result.Action,result.Target+" · "+result.Status+" · "+result.Detail,result.Status=="ok"?"info":"warning","action"));return Task.CompletedTask; });
         commitLimits = new(Settings, RecordCommitLimit);
         usage=new(Path.Combine(directory,"ai.db"));
         additionalUsage=new(directory, readSubscription: readKimiSubscription);
@@ -166,6 +171,7 @@ public sealed class RuntimeHost : IDisposable
         var tick = Stopwatch.GetTimestamp();
         var metrics = Volatile.Read(ref latest)?.Metrics;
         lastForeground = ForegroundId.Read(lastForeground);
+        evidence.Sample(tick);
         stallWindow.Observe(new(tick, cpu, busiest, total - used, lastForeground, stallIo.Poll(monitor.ReadableDisks, tick),
             metrics?.GetValueOrDefault("cpu_top_pct"), metrics?.GetValueOrDefault("io_top_mb_s")));
         return Task.CompletedTask;
@@ -584,6 +590,7 @@ public sealed class RuntimeHost : IDisposable
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
             { WriteDiagnostic("卡顿现场", error.Message); }
         }
+        evidence.Dispose();
         if(activeManual is not null)try{await activeManual.ConfigureAwait(false);}catch(OperationCanceledException){}catch(Exception error)when(error is not(OutOfMemoryException or StackOverflowException)){WriteDiagnostic("手动操作",error.Message);}
         if(activeImport is not null)try{await activeImport.ConfigureAwait(false);}catch(OperationCanceledException){}catch(Exception error)when(error is not(OutOfMemoryException or StackOverflowException)){WriteDiagnostic("历史导入",error.Message);}
         commitLimits.ReleaseAll();

@@ -428,7 +428,7 @@
     if (item.title !== "卡顿现场") return null;
     const parts = (item.text || "").split("。").map(s => s.trim()).filter(Boolean);
     const trigger = parts[0]?.match(/^(?:交互桌面呈现间隔 ([\d.]+) ms|手动标记)$/);
-    const caption = trigger?.[1] ? "帧间隔 " + trigger[1] + " ms" : trigger?.[0] || "";
+    let caption = trigger?.[1] ? "帧间隔 " + trigger[1] + " ms" : trigger?.[0] || "";
     if (trigger) parts.shift();
     const rows = [], peaks = new Map();
     let minFree = Infinity;
@@ -438,6 +438,13 @@
         peaks.set(label, { value: Number(raw), score: Number(raw) / limit, text: label + " " + raw + unit });
     }
     for (const part of parts) {
+      const maximum = trigger && part.match(/^现场最大停顿 (\d+) ms（相对标记 ([+-]?\d+) ms）$/);
+      if (maximum) {
+        const first = trigger[1] ? "首次 " + trigger[1] + " ms" : trigger[0];
+        caption = first + " · 最大 " + maximum[1] + " ms";
+        rows.push(["最大停顿", maximum[1] + " ms　相对标记 " + maximum[2] + " ms"]);
+        continue;
+      }
       if (part.startsWith("各采样区间平均耗时和瞬时队列的峰值：")) {
         for (const disk of part.split("：")[1].split("；")) {
           const m = disk.match(/^盘(\d+) 读 ([\d.]+|—) \/ 写 ([\d.]+|—) ms，队列 (\d+)$/);
@@ -449,6 +456,11 @@
           rows.push([name + " 峰值", "读 " + read + " ms　写 " + write + " ms　队列 " + queue]);
         }
         continue;
+      }
+      const evidence = part.match(/^(取证范围|界面锁|硬缺页读入|现场读入|工作集换出|进程取证) (.+)$/);
+      if (evidence) { rows.push([evidence[1], evidence[2]]); continue; }
+      if (part.startsWith("工作集") || part.startsWith("同期 SysMain") || part.startsWith("仅凭快照")) {
+        rows.push(["工作集", part]); continue;
       }
       const phase = part.match(/^(最近读数（[^）]+）|标记[前后]峰值)\s*(CPU .+)$/);
       const top = part.match(/^([\d:]+) 完整采样 (CPU|I\/O)首位 (.+) ([\d.]+) (%|MB\/s)$/);

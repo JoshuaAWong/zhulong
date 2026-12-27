@@ -34,12 +34,15 @@ internal readonly record struct ForegroundId(int Pid, long? CreatedTicks, string
 internal sealed record StallPoint(long Tick, double? Cpu, double? Core, double? FreeGb, ForegroundId? Foreground,
     StallIo? Io, MetricValue? CpuTop = null, MetricValue? IoTop = null);
 
-internal sealed class StallWindow
+internal sealed class StallWindow(Func<long, long, double?, string>? evidence = null)
 {
     internal const int FrameThresholdMs = 350;
     const int Radius = 30, CooldownSeconds = 300;
     readonly object gate = new();
     readonly Queue<StallPoint> points = new(24);
+    // 每 500 ms 保留轮询峰值及首次长帧，保留手动标记前 30 秒，不受完整采样落库和清空的影响。
+    readonly Queue<(long Tick, double Gap)> recent = new(128);
+    (long Tick, double Gap)? peak;
     long lastTick;
     sealed record Marker(long Tick, DateTimeOffset Time, double? Gap);
     Marker? marker;
@@ -50,8 +53,10 @@ internal sealed class StallWindow
     {
         lock (gate)
         {
-            if (gap < FrameThresholdMs || tick < nextAutomatic || marker is not null || ready is not null) return;
-            Begin(tick, time, gap);
+            if (recent.Count == 128) recent.Dequeue();
+            recent.Enqueue((tick, gap));
+            if (marker is { } active) Include(active, tick, gap);
+            else if (gap >= FrameThresholdMs && tick >= nextAutomatic && ready is null) Begin(tick, time, gap);
         }
     }
     internal string Mark(long tick, DateTimeOffset time)
@@ -66,7 +71,14 @@ internal sealed class StallWindow
     void Begin(long tick, DateTimeOffset time, double? gap)
     {
         marker = new(tick, time, gap);
+        peak = null;
+        foreach (var frame in recent) Include(marker, frame.Tick, frame.Gap);
         nextAutomatic = tick + CooldownSeconds * Stopwatch.Frequency;
+    }
+    void Include(Marker trigger, long tick, double gap)
+    {
+        if (Math.Abs(tick - trigger.Tick) <= Radius * Stopwatch.Frequency &&
+            (peak is null || gap > peak.Value.Gap)) peak = (tick, gap);
     }
     internal void Observe(StallPoint point)
     {
@@ -77,7 +89,8 @@ internal sealed class StallWindow
             lastTick = point.Tick;
             if (points.Count == 24) points.Dequeue();
             points.Enqueue(point);
-            if (marker is not { } trigger || point.Tick < trigger.Tick + Radius * Stopwatch.Frequency) return;
+            // 尾部帧要等呈现完成，ETW 也会延迟交付。多等一个读数周期，取值仍限制在原窗口。
+            if (marker is not { } trigger || point.Tick < trigger.Tick + (Radius + 3) * Stopwatch.Frequency) return;
             ready = Describe(trigger, points);
             marker = null;
         }
@@ -94,7 +107,7 @@ internal sealed class StallWindow
     }
     internal void Saved(RuntimeEvent item) { lock (gate) if (ReferenceEquals(item, ready)) ready = null; }
 
-    static RuntimeEvent Describe(Marker trigger, IEnumerable<StallPoint> history)
+    RuntimeEvent Describe(Marker trigger, IEnumerable<StallPoint> history)
     {
         double Offset(long tick) => (tick - trigger.Tick) / (double)Stopwatch.Frequency;
         static string F(double? value, string format = "F1") => value?.ToString(format, CultureInfo.InvariantCulture) ?? "—";
@@ -102,6 +115,11 @@ internal sealed class StallWindow
         var rows = all.Where(p => Math.Abs(Offset(p.Tick)) <= Radius).ToArray();
         var cause = trigger.Gap is { } gap ? $"交互桌面呈现间隔 {gap:F0} ms" : "手动标记";
         var text = new List<string> { $"{cause}。标记前后各 {Radius} 秒，实际 {rows.Length} 个读数。" };
+        if (peak is { } longest)
+        {
+            var offset = F(Offset(longest.Tick) * 1000, "+0;-0;0");
+            text.Add($"现场最大停顿 {F(longest.Gap, "F0")} ms（相对标记 {offset} ms）。");
+        }
         if (rows.Length != 0)
         {
             var nearest = rows.MinBy(p => Math.Abs(Offset(p.Tick)))!;
@@ -122,6 +140,14 @@ internal sealed class StallWindow
         var disks = io.SelectMany(p => p.Disks).GroupBy(d => d.Number).OrderBy(g => g.Key);
         var diskText = string.Join("；", disks.Select(g => $"盘{g.Key} 读 {F(g.Max(d => d.ReadMs))} / 写 {F(g.Max(d => d.WriteMs))} ms，队列 {g.Max(d => d.Queue)}"));
         text.Add(diskText.Length == 0 ? "逐盘数据未取得。" : $"各采样区间平均耗时和瞬时队列的峰值：{diskText}。");
+        try
+        {
+            if (evidence?.Invoke(trigger.Tick, peak?.Tick ?? trigger.Tick, peak?.Gap) is { Length: > 0 } detail) text.Add(detail);
+        }
+        catch (Exception error) when (error is not (OutOfMemoryException or StackOverflowException))
+        {
+            text.Add("进程取证失败，保留原始采样。");
+        }
         return new(trigger.Time, "卡顿现场", string.Join(" ", text), "info", "diagnostic");
     }
 }

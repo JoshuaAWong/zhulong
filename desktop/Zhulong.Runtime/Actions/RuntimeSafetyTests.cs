@@ -17,6 +17,8 @@ public static partial class RuntimeSafetyTests
         void Check(bool value, string message) { assertions++; if (!value) throw new InvalidOperationException(message); }
         var now = DateTimeOffset.UtcNow;
         CheckStallWindow(Check, now);
+        CheckStallReclaim(Check);
+        CheckStallEvidence(Check);
         var policy = new ProcessPolicy("fixture.exe", 15, 60, 2, "fixture-folder");
         RuntimeSettings Settings() => new() { WatchProcesses = [policy], TrimProcesses = [new("fixture.exe",PathContains:"fixture-folder")], AutoKill = [], ThrottleRules = [new("fixture.exe")], RestartServices = ["FixtureService"] };
         FakeProcesses Fake() => new(new ProcessIdentity(7654321, "fixture.exe", now.AddMinutes(-10).UtcTicks, 16, 3, "C:/fixture-folder/fixture.exe"));

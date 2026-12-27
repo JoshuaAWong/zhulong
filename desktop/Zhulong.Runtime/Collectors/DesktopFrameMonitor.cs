@@ -19,7 +19,7 @@ internal sealed class DesktopFrameMonitor
     string state = "unavailable";
     Peak? windowPeak, pendingPeak;
     long lastPoll;
-    internal event Action<long, DateTimeOffset, double>? LongFrame;
+    internal event Action<long, DateTimeOffset, double>? Frame;
 
     public void Poll()
     {
@@ -58,7 +58,7 @@ internal sealed class DesktopFrameMonitor
             if (windowStart != baseline) cadence.Reset();
             var utc = DateTimeOffset.UtcNow;
             var qpc = Stopwatch.GetTimestamp();
-            Peak? peak = null;
+            Peak? peak = null, first = null;
             var sawFrame = false;
             for (var id = windowStart; id < frameId;)
             {
@@ -91,14 +91,20 @@ internal sealed class DesktopFrameMonitor
                     if (gap is { } interval)
                     {
                         var startedAt = utc - Stopwatch.GetElapsedTime(interval.Start, qpc);
-                        peak = Larger(peak, new(Stopwatch.GetElapsedTime(interval.Start, interval.End).TotalMilliseconds, startedAt, interval.Start));
+                        var frame = new Peak(Stopwatch.GetElapsedTime(interval.Start, interval.End).TotalMilliseconds, startedAt, interval.Start);
+                        if (frame.Milliseconds >= StallWindow.FrameThresholdMs && (first == null || first.Value.Tick > frame.Tick))
+                            first = frame;
+                        peak = Larger(peak, frame);
                     }
                 }
             }
 
             Publish(peak, sawFrame || windowStart == frameId ? "idle" : "unavailable");
-            if (peak is { Milliseconds: >= StallWindow.FrameThresholdMs } longFrame)
-                LongFrame?.Invoke(longFrame.Tick, longFrame.StartedAt, longFrame.Milliseconds);
+            // 首次触发和最大间隔可能出现在同一次轮询，普通峰值也供手动标记回看。
+            if (first is { } trigger && trigger != peak)
+                Frame?.Invoke(trigger.Tick, trigger.StartedAt, trigger.Milliseconds);
+            if (peak is { } largest)
+                Frame?.Invoke(largest.Tick, largest.StartedAt, largest.Milliseconds);
         }
         catch (Exception error) when (error is EntryPointNotFoundException or DllNotFoundException)
         {

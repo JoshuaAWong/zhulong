@@ -14,21 +14,27 @@ public static partial class RuntimeSafetyTests
         CheckUssmLedger(check, now);
         var origin = Stopwatch.GetTimestamp() + 60 * Stopwatch.Frequency;
         long At(int seconds) => origin + seconds * Stopwatch.Frequency;
-        var window = new StallWindow();
+        var window = new StallWindow((tick, focus, maximum) => tick == At(0) && maximum == 765 && focus == At(0) + 450 * Stopwatch.Frequency / 1000 ? "测试进程证据。" : "");
         StallPoint Point(int seconds) => new(At(seconds), 10, 20, 9, new(127, now.AddMinutes(-2).UtcTicks),
             new(At(seconds), 221, [new(1, 12, 7, 3)]));
         for (var i = -45; i <= 0; i += 3) window.Observe(Point(i));
         window.Frame(At(0), now, StallWindow.FrameThresholdMs - 1);
         check(window.Finish() is null, "短帧不得生成卡顿现场");
         window.Frame(At(0), now, 410);
+        window.Frame(At(0) + 450 * Stopwatch.Frequency / 1000, now.AddMilliseconds(450), 765);
+        window.Frame(At(1), now.AddSeconds(1), 765);
         check(window.Mark(At(1), now.AddSeconds(1)).Contains("已有"), "连续标记必须合并在途窗口");
         for (var i = 3; i < 30; i += 3) window.Observe(Point(i));
         check(window.Ready is null, "后窗未满不得提前保存");
         window.Observe(Point(30));
+        check(window.Ready is null, "等待尾段长帧和跟踪事件交付");
+        window.Observe(Point(33));
         var ready = window.Ready!;
         check(ready.Timestamp == now && ready.Text.Contains("410 ms") && ready.Text.Contains("21 个读数") &&
               ready.Text.Contains("221.0 页/秒") && ready.Text.Contains("盘1") && ready.Text.Contains("PID 127"),
               "卡顿窗口应归于标记实际时刻并包含前后、分页、逐盘和前台证据");
+        check(ready.Text.Contains("现场最大停顿 765 ms（相对标记 +450 ms）") && ready.Text.EndsWith("测试进程证据。"),
+            "同一现场保留首次触发和最大停顿的最早时刻，取证仍以首次为准");
         check(ReferenceEquals(ready, window.Ready), "落库未确认时必须保留同一条记录重试");
         window.Saved(ready);
         window.Frame(At(100), now.AddSeconds(100), 600);
@@ -39,6 +45,18 @@ public static partial class RuntimeSafetyTests
         check(sparse?.Text.Contains("手动标记") == true && sparse.Text.Contains("实际 1 个读数") &&
               sparse.Text.Contains("分页读入峰值 —") && sparse.Text.Contains("逐盘数据未取得") && !sparse.Text.Contains("盘1"),
               "退出时保留未满的手动窗口；过期和缺测数据不可变成零或沿用");
+        check(sparse is not null && sparse.Text.Contains("现场最大停顿 600 ms（相对标记 -20000 ms）"),
+            "手动标记覆盖此前冷却期内的长帧");
+        var manual = new StallWindow((_, _, _) => throw new InvalidOperationException());
+        manual.Frame(At(-31), now.AddSeconds(-31), 349);
+        manual.Frame(At(-30), now.AddSeconds(-30), 180);
+        manual.Mark(At(0), now);
+        manual.Observe(Point(30));
+        manual.Frame(At(30), now.AddSeconds(30), 240);
+        manual.Frame(At(31), now.AddSeconds(31), 890);
+        manual.Observe(Point(33));
+        check(manual.Ready?.Text.Contains("现场最大停顿 240 ms（相对标记 +30000 ms）") == true &&
+              manual.Ready.Text.Contains("进程取证失败"), "手动标记保留窗口内短帧，不引入窗口外的长帧，取证失败不丢现场");
         check(StallIoSampler.MeanMs(600000,0,3,0) == 20 && StallIoSampler.MeanMs(1,0,0,0) is null &&
               StallIoSampler.MeanMs(1,2,2,1) is null, "磁盘平均完成时间使用100ns和真实请求数，无请求或重置保留空值");
     }
