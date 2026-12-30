@@ -18,6 +18,7 @@ internal sealed partial class SettingsWindow : Window
     readonly Dictionary<string, TextBox> numbers = new();
     readonly CheckBox notifications = new(), pingEnabled = new(), automatic = new(), throttle = new(), memoryTrim = new();
     readonly CheckBox showDockAtStartup = new(), commitLimits = new(), completedTests = new();
+    readonly ComboBox ccSwitch = new() { Width = 158, ItemsSource = new[] { "关闭", "仅监控", "监控并自动恢复" } };
     readonly TextBox pingHost = new() { Width = 160 };
     RuntimeSettings draft = new();
     int activeTab;
@@ -99,6 +100,7 @@ internal sealed partial class SettingsWindow : Window
         pingEnabled.Unchecked += (_, _) => pingHost.IsEnabled = false;
         Section(panel, "受限处置");
         Toggle(panel, automatic, "自动执行白名单处置", "按显式策略结束泄漏进程或重启服务；保存时需要原生确认。");
+        Row(panel, "CC Switch 守护", ccSwitch, "仅确认崩溃后启动原程序，不结束进程。工具与维护中可单独暂停恢复。");
         Toggle(panel, completedTests, "积压时关闭已完成的专用测试浏览器", "独立开关。仅接受原测试程序的完成确认，复核专用目录与最小化窗口后尝试一次正常关闭。WPS 等只提醒。");
         Toggle(panel, memoryTrim, "允许白名单内存整理", "仍需自动处置总开关、压力门槛与名单；只回收工作集，不降低提交额度。");
         Toggle(panel, throttle, "启用限流与错峰绑核", "独立开关；仅按已配置名单调整优先级与CPU核组。");
@@ -197,6 +199,7 @@ internal sealed partial class SettingsWindow : Window
         Set("coreSeconds", value.Alerts.SingleCoreSeconds); Set("trimPressure", value.TrimPressurePercent);
         notifications.IsChecked = value.Notifications; pingEnabled.IsChecked = value.PingEnabled; pingHost.Text = value.PingHost;
         pingHost.IsEnabled = value.PingEnabled; automatic.IsChecked = value.AutomaticActions;
+        ccSwitch.SelectedIndex = (int)value.CcSwitch;
         completedTests.IsChecked = value.CompletedTestBrowserCleanup;
         throttle.IsChecked = value.ThrottleEnabled; memoryTrim.IsChecked = value.MemoryTrimEnabled;
         showDockAtStartup.IsChecked = value.ShowResourceDockOnStartup;
@@ -212,6 +215,7 @@ internal sealed partial class SettingsWindow : Window
         value.SampleSeconds = Integer("sample", "采样间隔"); value.RetentionDays = Integer("retention", "记录保留天数");
         value.Notifications = notifications.IsChecked == true; value.PingEnabled = pingEnabled.IsChecked == true; value.PingHost = pingHost.Text.Trim();
         value.AutomaticActions = automatic.IsChecked == true; value.ThrottleEnabled = throttle.IsChecked == true; value.MemoryTrimEnabled = memoryTrim.IsChecked == true;
+        value.CcSwitch = (CcSwitchMode)ccSwitch.SelectedIndex;
         value.CompletedTestBrowserCleanup = completedTests.IsChecked == true;
         value.ShowResourceDockOnStartup = showDockAtStartup.IsChecked == true;
         value.CommitLimitsEnabled = commitLimits.IsChecked == true;
@@ -244,6 +248,9 @@ internal sealed partial class SettingsWindow : Window
         {
             var value = activeTab == 0 ? ReadBasic() : Parse(editor.Text);
             CheckUnchanged();
+            if (value.CcSwitch == CcSwitchMode.Recover && MessageBox.Show(this,
+                "确认崩溃后，烛龙将以当前用户权限启动固定安装目录的 CC Switch。请确保没有其他守护在自动恢复。是否保存？",
+                "确认 CC Switch 恢复", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
             if (value.AutomaticActions && MessageBox.Show(this,
                 "启用自动处置后，新版可对显式白名单执行进程结束或服务重启。请核对高级页的路径、阈值与频次。是否保存？",
                 "确认自动处置", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
@@ -317,6 +324,9 @@ internal sealed partial class SettingsWindow : Window
         roundTrip.SampleSeconds = 60;
         var edited = Parse(Serialize(roundTrip));
         Check(edited.SampleSeconds == 60 && edited.WatchProcesses[0].PathContains == @"D:\工具\launcher", "修改基础数值不应覆盖高级策略");
+        Check(Parse("{}").CcSwitch == CcSwitchMode.Off && !Serialize(new()).Contains("CcSwitch"), "旧设置默认关闭且不写入额外字段");
+        foreach (var mode in Enum.GetValues<CcSwitchMode>())
+            Check(Parse(Serialize(new() { CcSwitch = mode })).CcSwitch == mode, "守护模式往返失败");
         var invalid = false; try { Parse("{"); } catch (JsonException) { invalid = true; }
         Check(invalid, "错误JSON应拒绝转换");
         invalid = false; try { Parse("{\"SampleSeconds\":0}"); } catch (ArgumentException) { invalid = true; }

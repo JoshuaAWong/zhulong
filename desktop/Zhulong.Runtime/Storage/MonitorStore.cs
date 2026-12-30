@@ -113,6 +113,17 @@ public sealed class MonitorStore : IDisposable
     SqliteConnection OpenArchive()=>OpenReadOnly(legacyPath);
     static SqliteConnection OpenReadOnly(string path)
     {var db=new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=path,Mode=SqliteOpenMode.ReadOnly,Pooling=false,DefaultTimeout=2}.ToString());db.Open();return db;}
+    internal int CountEvents(string title, DateTimeOffset from, DateTimeOffset until)
+    {
+        using var db = OpenReadOnly(databasePath);
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "SELECT count(*) FROM monitor_events WHERE title=$title AND timestamp >= $from AND timestamp < $until";
+        cmd.Parameters.AddWithValue("$title", title);
+        cmd.Parameters.AddWithValue("$from", Iso(from));
+        cmd.Parameters.AddWithValue("$until", Iso(until));
+        return Convert.ToInt32(cmd.ExecuteScalar());
+    }
+
     public object[] Events(int hours=720)
     {
         var rows=new List<(string Stamp,string Title,string Text,string Level)>();

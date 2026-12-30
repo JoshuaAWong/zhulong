@@ -968,7 +968,21 @@
     });
   }
   limitsPanel.addEventListener("toggle", renderLimits);
+  const ccStatus = node("p", "", "fine-print");
+  ccStatus.setAttribute("role", "status");
+  marker.after(ccStatus);
+  function renderCcSwitch(item) {
+    ccStatus.hidden = cardOnly || !item;
+    if (ccStatus.hidden) return;
+    const at = new Date(item.time);
+    const mode = item.paused ? "恢复已暂停" : item.mode === "Recover" ? "自动恢复" : "仅监控";
+    const label = Date.now() - at.getTime() > 60000 ? "读数已过期" : item.label;
+    ccStatus.textContent = ["CC Switch " + (item.version || ""), mode, label, "PID " + (item.pid || "—"),
+      "15721 属主 " + (item.owner || "—"), "HTTP " + (item.http || "—"), at.toLocaleTimeString(),
+      "今日已恢复 " + (item.restored ?? "—") + " 次"].join(" · ");
+  }
   function applyHealth(value) {
+    renderCcSwitch(value?.ccSwitch);
     health = value;
     if (activePage === "events") renderLimits();
     if (!value) { healthNode.textContent = "后台状态待同步"; return; }

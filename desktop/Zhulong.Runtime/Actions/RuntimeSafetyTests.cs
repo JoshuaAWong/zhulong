@@ -16,6 +16,7 @@ public static partial class RuntimeSafetyTests
         var assertions = 0;
         void Check(bool value, string message) { assertions++; if (!value) throw new InvalidOperationException(message); }
         var now = DateTimeOffset.UtcNow;
+        await CheckCcSwitchAsync(Check);
         CheckStallWindow(Check, now);
         CheckStallReclaim(Check);
         CheckStallEvidence(Check);

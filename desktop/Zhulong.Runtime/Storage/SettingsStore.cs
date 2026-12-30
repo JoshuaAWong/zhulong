@@ -45,6 +45,7 @@ public sealed class SettingsStore(string directory)
     }
     public static void Validate(RuntimeSettings value)
     {
+        if (!Enum.IsDefined(value.CcSwitch)) throw new ArgumentException("CC Switch 守护模式无效。");
         if (value.SampleSeconds is < 5 or > 300 || value.RetentionDays is < 1 or > 365)
             throw new ArgumentException("采样间隔应为5–300秒，保留天数应为1–365天。");
         if (value.WatchProcesses is null || value.ThrottleRules is null || value.AutoKill is null || value.RestartServices is null || value.RestartServiceRules is null || value.TrimProcesses is null)

@@ -544,11 +544,23 @@ internal static class Program
             if (settingsWindow.WindowState == WindowState.Minimized) settingsWindow.WindowState = WindowState.Normal;
             settingsWindow.Activate(); return;
         }
+        void PauseRecovery(bool pause)
+        {
+            if (hub!.Settings.CcSwitch != CcSwitchMode.Recover)
+            {
+                MessageBox.Show("当前未开启自动恢复。可在基本设置的受限处置中选择守护模式。", "CC Switch 守护");
+                return;
+            }
+            hub.SetCcSwitchPaused(pause);
+            MessageBox.Show(pause ? "已暂停自动恢复，继续监控。重启后仍暂停。" : "已解除单独暂停。下次健康检查后重新建立基线，全局暂停仍有效。", "CC Switch 守护");
+        }
         (string Group, string Label, Func<Task> Run)[] tools =
         [
             ("监控与提醒", "暂停自动处置与提醒 5 分钟", Synchronous(hub!.PauseFiveMinutes)),
             ("监控与提醒", "静音提醒 5 分钟", Synchronous(hub.MuteFiveMinutes)),
             ("监控与提醒", "恢复自动处置与提醒", Synchronous(hub.Resume)),
+            ("监控与提醒", "暂停 CC Switch 恢复", Synchronous(() => PauseRecovery(true))),
+            ("监控与提醒", "恢复 CC Switch 守护", Synchronous(() => PauseRecovery(false))),
             ("监控与提醒", "切换限流", async () => ShowActionResults(await hub.ToggleThrottleAsync(), "限流结果")),
             ("监控与提醒", "恢复默认限流规则", async () => ShowActionResults(await hub.ResetThrottleAsync(), "恢复默认规则结果")),
             ("入口与启动", "在浏览器打开烛龙", OpenBrowserAsync),

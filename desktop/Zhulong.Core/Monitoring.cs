@@ -59,6 +59,9 @@ public sealed record AlertPolicy(double CommitEnter = 85, double CommitExit = 80
 public sealed record ServicePolicy(string Name, IReadOnlyList<string> TriggerProcesses, int MaxRestartsPerHour = 1);
 public sealed record ThrottlePolicy(string Name, int Cores = 2, string Priority = "below_normal",
     string Mode = "spread", IReadOnlyList<int>? CpuIndices = null);
+[JsonConverter(typeof(JsonStringEnumConverter<CcSwitchMode>))]
+public enum CcSwitchMode { Off, Monitor, Recover }
+
 public sealed class RuntimeSettings
 {
     public AlertPolicy Alerts { get; set; } = new();
@@ -68,6 +71,8 @@ public sealed class RuntimeSettings
     public bool PingEnabled { get; set; } = true;
     public string PingHost { get; set; } = "223.5.5.5";
     public bool AutomaticActions { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public CcSwitchMode CcSwitch { get; set; }
     public bool CompletedTestBrowserCleanup { get; set; }
     public bool Notifications { get; set; } = true;
     public bool ShowResourceDockOnStartup { get; set; } = true;

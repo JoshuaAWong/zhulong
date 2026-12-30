@@ -36,6 +36,8 @@ public sealed class RuntimeHost : IDisposable
     readonly RuleEngine rules;
     readonly ActionCoordinator actions;
     readonly CommitLimitMonitor commitLimits;
+    readonly CcSwitchMonitor? ccSwitch;
+    public void SetCcSwitchPaused(bool value) => ccSwitch?.SetPaused(value);
     readonly AiUsageService usage;
     readonly AdditionalAiUsage additionalUsage;
     readonly bool syncBoundKimi;
@@ -89,6 +91,9 @@ public sealed class RuntimeHost : IDisposable
                 evidence.Trimmed(Stopwatch.GetTimestamp(), result.Target);
             Record(new(DateTimeOffset.UtcNow,"处置 · "+result.Action,result.Target+" · "+result.Status+" · "+result.Detail,result.Status=="ok"?"info":"warning","action"));return Task.CompletedTask; });
         commitLimits = new(Settings, RecordCommitLimit);
+        if (Settings.CcSwitch != CcSwitchMode.Off)
+            ccSwitch = new(directory, Settings.CcSwitch, actions, () => Paused, Record, store.CountEvents,
+                notice => { if (!Muted && Settings.Notifications) Notified?.Invoke(notice); });
         usage=new(Path.Combine(directory,"ai.db"));
         additionalUsage=new(directory, readSubscription: readKimiSubscription);
         syncBoundKimi = readKimiSubscription is not null;
@@ -103,9 +108,9 @@ public sealed class RuntimeHost : IDisposable
     static double Clock=>Stopwatch.GetTimestamp()/(double)Stopwatch.Frequency;
     public bool Paused=>Clock<Volatile.Read(ref pausedUntil);
     public bool Muted=>Clock<Volatile.Read(ref mutedUntil);
-    public void PauseFiveMinutes(){var until=Clock+300;Volatile.Write(ref pausedUntil,until);Volatile.Write(ref mutedUntil,until);lock(decisionGate)automaticPending.Clear();}
+    public void PauseFiveMinutes(){var until=Clock+300;Volatile.Write(ref pausedUntil,until);Volatile.Write(ref mutedUntil,until);ccSwitch?.Invalidate();lock(decisionGate)automaticPending.Clear();}
     public void MuteFiveMinutes()=>Volatile.Write(ref mutedUntil,Clock+300);
-    public void Resume(){Volatile.Write(ref pausedUntil,0);Volatile.Write(ref mutedUntil,0);}
+    public void Resume(){ccSwitch?.Invalidate();Volatile.Write(ref pausedUntil,0);Volatile.Write(ref mutedUntil,0);}
     public void Start()
     {
         if(Interlocked.Exchange(ref started,1)!=0)return;
@@ -117,6 +122,8 @@ public sealed class RuntimeHost : IDisposable
                RunLoop("AI统计",TimeSpan.FromSeconds(60),async()=>{await usage.ScanAsync(stopped.Token);await additionalUsage.RefreshLocalAsync(stopped.Token);}),
                RunLoop("自身资源",TimeSpan.FromHours(1),()=>{using var process=Process.GetCurrentProcess();lock(storeGate)store.SaveSelf(DateTimeOffset.UtcNow,process.PrivateMemorySize64,process.WorkingSet64,process.HandleCount,process.TotalProcessorTime.TotalSeconds);return Task.CompletedTask;}),
                RunLoop("历史清理",TimeSpan.FromHours(6),()=>{lock(storeGate)store.Cleanup(Settings.RetentionDays);return Task.CompletedTask;})];
+        if (ccSwitch != null)
+            loops = [..loops, RunLoop("CC Switch 守护", TimeSpan.FromSeconds(20), () => ccSwitch.TickAsync(stopped.Token))];
         if (syncBoundKimi)
             loops = [..loops, RunLoop("Kimi 额度", TimeSpan.FromSeconds(5), () =>
                 additionalUsage.RefreshBoundKimiAsync(() => KimiQuotaChanged?.Invoke(KimiQuotaReport()), stopped.Token))];
@@ -390,7 +397,7 @@ public sealed class RuntimeHost : IDisposable
             case "refresh-provider-account":
                 await additionalUsage.RefreshAccountAsync(metric ?? "",stopped.Token);
                 return AiReport(await usage.ReportAsync(stopped.Token));
-            case "health":lock(failures)return new {paused=Paused,muted=Muted,failures=new Dictionary<string,string>(failures),sampleSeconds=Settings.SampleSeconds,commitEnter=Settings.Alerts.CommitEnter,commitLimits=CommitLimitStatuses};
+            case "health":lock(failures)return new {paused=Paused,muted=Muted,failures=new Dictionary<string,string>(failures),sampleSeconds=Settings.SampleSeconds,commitEnter=Settings.Alerts.CommitEnter,commitLimits=CommitLimitStatuses,ccSwitch=ccSwitch?.Latest};
             case "actions":lock(decisionGate)return pending.Concat(manualActions).Select(x=>new {id=x.Key,title=x.Value.Title,text=x.Value.Text,action=x.Value.SuggestedAction,target=x.Value.Target??x.Value.ProcessName}).ToArray();
             default:throw new ArgumentException("不支持的面板请求。");
         }
@@ -563,10 +570,10 @@ public sealed class RuntimeHost : IDisposable
     public object Diagnostics()
     {
         using var process=Process.GetCurrentProcess();
-        lock(failures)return new {timestamp=DateTimeOffset.UtcNow,version="0.2.0-replacement",sample=Volatile.Read(ref latest),paused=Paused,muted=Muted,failures=new Dictionary<string,string>(failures),self=new {pid=Environment.ProcessId,privateBytes=process.PrivateMemorySize64,workingSet=process.WorkingSet64,handles=process.HandleCount,totalCpuSeconds=process.TotalProcessorTime.TotalSeconds}};
+        lock(failures)return new {timestamp=DateTimeOffset.UtcNow,version="0.2.0-replacement",sample=Volatile.Read(ref latest),ccSwitch=ccSwitch?.Latest,paused=Paused,muted=Muted,failures=new Dictionary<string,string>(failures),self=new {pid=Environment.ProcessId,privateBytes=process.PrivateMemorySize64,workingSet=process.WorkingSet64,handles=process.HandleCount,totalCpuSeconds=process.TotalProcessorTime.TotalSeconds}};
     }
     void WriteHeartbeat(DateTimeOffset timestamp)
-    {using var process=Process.GetCurrentProcess();var path=Path.Combine(directory,"heartbeat.json");File.WriteAllText(path+".tmp",JsonSerializer.Serialize(new {pid=Environment.ProcessId,createdTicks=process.StartTime.ToUniversalTime().Ticks,timestamp,managedExecutable=Environment.ProcessPath,sampleSeconds=Settings.SampleSeconds}),System.Text.Encoding.UTF8);File.Move(path+".tmp",path,true);}
+    {using var process=Process.GetCurrentProcess();var path=Path.Combine(directory,"heartbeat.json");File.WriteAllText(path+".tmp",JsonSerializer.Serialize(new {pid=Environment.ProcessId,createdTicks=process.StartTime.ToUniversalTime().Ticks,timestamp,managedExecutable=Environment.ProcessPath,sampleSeconds=Settings.SampleSeconds,ccSwitch=ccSwitch?.Latest}),System.Text.Encoding.UTF8);File.Move(path+".tmp",path,true);}
     void WriteDiagnostic(string job,string message)
     {
         lock(lifecycleGate)
