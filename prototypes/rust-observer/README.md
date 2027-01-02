@@ -69,13 +69,16 @@ python -X utf8 "$proto/measure.py" --fast --pairs 60 --interval 30
 
 可选的 `--desktop-pid` 只旁观已核对的 Zhulong 主进程和进程树。`--observer-pid` 可附加已在运行的弹幕进程。进程树增减时只累加跨采样点身份一致的成员，短命进程可能漏记。结果写入 `out/acceptance`，含本机过程数据，分享前只取汇总。GPU 引擎无 PID 样本时记空，磁盘归因依赖 Windows x64 系统信息类 148，权限或布局不合时也记空。
 
-以下分别是可选的交互桌面、事件和硬件实验。预览验证会显示一条 3.2 秒的测试弹幕，请保持前台及底层窗口不动。事件测试只读历史匹配和两次自然到达的系统事件，需本机有 QQ 推送和系统历史，最长约 10 分钟。显卡实验仅适用于安装了对应驱动接口的 NVIDIA 机器。
+以下命令按需运行。第一条只显示一条 3.2 秒的测试弹幕，需保持前台和底层窗口不动。第二条在独立桌面运行 40 轮约 2 分钟，不切换桌面。两条都可用 `--rust` 指定试用包程序。第三条只读历史匹配和两次自然到达的系统事件，需本机有 QQ 推送和系统历史，最长约 10 分钟。显卡实验仅适用于安装了对应驱动接口的 NVIDIA 机器。
 
 ~~~powershell
 python -X utf8 "$proto/verify_preview.py"
+python -X utf8 "$proto/verify_preview.py" --events 40
 cargo test --manifest-path $manifest --locked --offline --target-dir out/rust -- --ignored
 cargo build --manifest-path $manifest --locked --offline --release --example gpu --target-dir out/rust
 python -X utf8 "$proto/measure_gpu.py"
 ~~~
+
+`--events` 关闭微信、QQ 和系统来源，为子进程指定临时 CODEX_HOME，验证历史跳过、半行补齐、300 条重复合并及四轨同时显示。每轮核验分层、鼠标穿透与禁止激活样式，等待窗口自动清空，检查 GDI、USER 回到基线和写入量不增加。在 `out/acceptance/preview-*/events.json` 保存全部轮次、句柄数和私有提交。已有监听时测试进程退出，不停止已有实例。该模式只验合成事件，不能证明真实客户端通知或聊天的未读状态。
 
 显卡实验在单独进程按需载入系统 NVML，查询第一张卡。用与主线 SlowMetrics 相同参数启动 nvidia-smi，前后各取一次驱动读数。只比较设备温度、整卡利用率和显存。命令含进程启动，原生调用耗时不含初始化。二者不能换算成整套应用的加速倍数。详见[阶段证据与继续条件](../../docs/Rust渐进重构.md)。
