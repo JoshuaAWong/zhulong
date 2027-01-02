@@ -71,7 +71,8 @@ def main():
     environment.update(DOTNET_ROOT=str(args.sdk.resolve().parent),
                        DOTNET_CLI_HOME=str(ROOT / "out/p0-tools/dotnet-home"),
                        NUGET_PACKAGES=environment.get("NUGET_PACKAGES", str(ROOT / "out/p0-tools/nuget")),
-                       DOTNET_CLI_TELEMETRY_OPTOUT="1", DOTNET_SKIP_FIRST_TIME_EXPERIENCE="1")
+                       DOTNET_CLI_TELEMETRY_OPTOUT="1", DOTNET_NOLOGO="1",
+                       DOTNET_GENERATE_ASPNET_CERTIFICATE="false", DOTNET_ADD_GLOBAL_TOOLS_TO_PATH="false")
     subprocess.run([str(args.sdk.resolve()), "publish", str(CSPROJ), "-p:RestoreLockedMode=true",
                     "-c", "Release", "-r", "win-x64", "--self-contained", "true", "-o", str(output),
                     "-p:Version=" + VERSION, "-p:UseSharedCompilation=false", "-p:DebugType=None"], check=True, env=environment)

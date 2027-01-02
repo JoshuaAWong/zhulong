@@ -54,6 +54,8 @@ python -X utf8 "$proto/package.py"
 用本机已有的 psutil、pywin32 做外部观察，它们不进入试用包。测量的可执行文件必须是刚刚构建过的可信程序。先执行上节构建命令，再运行以下命令。想复验打包版本时用 `--rust` 明确传入该包内的程序路径。
 
 ~~~powershell
+$env:DOTNET_GENERATE_ASPNET_CERTIFICATE = "false"
+$env:DOTNET_ADD_GLOBAL_TOOLS_TO_PATH = "false"
 dotnet publish "$proto/reference/Reference.csproj" -c Release -r win-x64 --self-contained true -p:RestoreLockedMode=true -p:DebugType=None -o out/ref
 .\out\rust\release\zhulong-observer.exe sample | Out-Host
 .\out\rust\release\zhulong-observer.exe sample-fast | Out-Host

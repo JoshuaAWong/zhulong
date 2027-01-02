@@ -41,6 +41,8 @@
 开发机使用 Python 3.12+、.NET 10 SDK 和 Windows x64。用户不需要源码、Python/Node 或系统 .NET。WebView2 Runtime 由系统提供。以下命令从独立源码根目录运行。版本只改 `Zhulong.Desktop.csproj` 的 Version，先核对目标提交与现有安装版的本机增量。运行路径、数据目录、旧输出和已有包不能作为本次构建目标。
 
 ~~~powershell
+$env:DOTNET_GENERATE_ASPNET_CERTIFICATE = "false"
+$env:DOTNET_ADD_GLOBAL_TOOLS_TO_PATH = "false"
 $stamp = Get-Date -Format yyyyMMdd-HHmmss
 $run = "dist/$stamp"
 python -X utf8 desktop/build.py --output "$run/Zhulong"
