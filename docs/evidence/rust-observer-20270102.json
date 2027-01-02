@@ -1,0 +1,237 @@
+{
+  "build": {"prototype": "0.1.1", "exe_sha256": "5070f899de638817106422e3507a4e31fef05706e5e9f4dee025f3c9bcf648aa", "zip_sha256": "4cf671d2eb3016d37920606c0446c814c69dd36e4e2a6bb9de397fc58e1c9a6a", "exe_bytes": 459264, "zip_bytes": 231972, "zip_entries": 5, "fresh_rebuild_equal": true},
+  "desktop": {
+    "source": "fd57266",
+    "installer_run": false,
+    "version": "0.3.45",
+    "runtime_files": 668,
+    "zip_sha256": "8530929241bf04273f54f5e4010d2405dc2b8186d1c2d0b6b809cdc823ac41dd",
+    "installer_sha256": "9d343004286a5fb61b6f13fb4281ffee9a67f3a270b4c871b9416d7572e9e2ff",
+    "desktop": 711,
+    "native": 14,
+    "probe": {"stored": 8, "injected": true, "recovered": true, "durationSeconds": 45.3146086},
+    "portable_upgrade": {"previous": "0.3.30", "previous_sha256": "f93df93c7dcfeeea91fde747b4bb00cade4619cc0902269c6c3e5cbd8a42d6d6", "version": "0.3.45", "restored": 669, "installed": 669, "preserved": 11, "startup": "PASS"},
+    "finished_utc": "2027-01-02T06:06:09.931570+00:00",
+    "preserved_sqlite_quick_check": 4
+  },
+  "comparisons": {
+    "fast_1s": {
+      "utc": "2027-01-02T05:50:40.889418+00:00",
+      "interval": 1.0,
+      "cpus": 32,
+      "windows": 26300,
+      "hashes": ["5070f899de638817106422e3507a4e31fef05706e5e9f4dee025f3c9bcf648aa", "26dace1628337f715a315203103b9f5f02daff38ec6b633400294d8260388dd7"],
+      "summary": {
+        "duration": 65.00032039999496,
+        "groups": {
+          "rust": {"count_range": [1, 1], "cpu_pct": 0.05634, "private_mib": 1.438, "working_mib": 7.129, "handle_delta": 0, "io_bytes": [455, 75462], "disk_bytes": [0, 0], "gpu_engine_p95": null, "gpu_samples": 0},
+          "dotnet": {"count_range": [1, 1], "cpu_pct": 0.21334, "private_mib": 28.91, "working_mib": 58.111, "handle_delta": 5, "io_bytes": [455, 75426], "disk_bytes": [0, 0], "gpu_engine_p95": null, "gpu_samples": 0},
+          "desktop": {"count_range": [1, 1], "cpu_pct": 0.26818, "private_mib": 205.979, "working_mib": 159.93, "handle_delta": -6, "io_bytes": [21194405, 561612], "disk_bytes": [18419712, 884736], "gpu_engine_p95": 0.009402753126115326, "gpu_samples": 65},
+          "tree": {"count_range": [9, 10], "cpu_pct": 0.56039, "private_mib": 1069.199, "working_mib": 631.033, "handle_delta": 99, "io_bytes": [29409158, 9460081], "disk_bytes": null, "gpu_engine_p95": 0.04198612887891736, "gpu_samples": 65}
+        },
+        "p95_errors": {"cpu": 0.02910632621951237, "peak": 0.0, "commit": 782336, "physical": 1654784, "timestamp": 0},
+        "pairs": 65,
+        "valid": 65,
+        "totals_equal": true,
+        "gpu_system_min_pids": 60,
+        "fast": {
+          "page_used": {"pairs": 65, "p95": 0},
+          "page_total": {"pairs": 65, "p95": 0},
+          "down": {"pairs": 65, "p95": 0.04345223118490682},
+          "up": {"pairs": 65, "p95": 4.663948995611646},
+          "working_top": {"pairs": 65, "first": 65, "reference_tied_misses": 0, "overlap": 325, "slots": 325, "common_p95": 0.3125},
+          "private_top": {"pairs": 65, "first": 65, "reference_tied_misses": 0, "overlap": 325, "slots": 325, "common_p95": 0.0},
+          "cpu_top": {"pairs": 65, "first": 64, "reference_tied_misses": 1, "overlap": 307, "slots": 325, "common_p95": 0.24412213401624028},
+          "io_top": {"pairs": 65, "first": 64, "reference_tied_misses": 0, "overlap": 320, "slots": 325, "common_p95": 0.38110908361442064}
+        },
+        "partial_groups": ["tree"]
+      }
+    },
+    "fast_30s": {
+      "utc": "2027-01-02T05:51:33.066964+00:00",
+      "interval": 30.0,
+      "cpus": 32,
+      "windows": 26300,
+      "hashes": ["5070f899de638817106422e3507a4e31fef05706e5e9f4dee025f3c9bcf648aa", "26dace1628337f715a315203103b9f5f02daff38ec6b633400294d8260388dd7"],
+      "summary": {
+        "duration": 1800.0001185000874,
+        "groups": {
+          "rust": {"count_range": [1, 1], "cpu_pct": 0.00201, "private_mib": 1.336, "working_mib": 7.18, "handle_delta": 0, "io_bytes": [420, 70063], "disk_bytes": [0, 0], "gpu_engine_p95": null, "gpu_samples": 0},
+          "dotnet": {"count_range": [1, 1], "cpu_pct": 0.00754, "private_mib": 28.961, "working_mib": 59.203, "handle_delta": 0, "io_bytes": [420, 70143], "disk_bytes": [0, 0], "gpu_engine_p95": null, "gpu_samples": 0},
+          "desktop": {"count_range": [1, 1], "cpu_pct": 0.25401, "private_mib": 220.324, "working_mib": 176.109, "handle_delta": -1, "io_bytes": [106074876, 30370990], "disk_bytes": [84656128, 36749312], "gpu_engine_p95": 0.001509230233645817, "gpu_samples": 60},
+          "tree": {"count_range": [8, 10], "cpu_pct": 0.55754, "private_mib": 1078.488, "working_mib": 547.129, "handle_delta": -105, "io_bytes": [460400174, 337655161], "disk_bytes": null, "gpu_engine_p95": 0.01216294156121006, "gpu_samples": 60}
+        },
+        "p95_errors": {"cpu": 0.00025986356243379305, "peak": 0.0, "commit": 491520, "physical": 983040, "timestamp": 0},
+        "pairs": 60,
+        "valid": 60,
+        "totals_equal": true,
+        "gpu_system_min_pids": 60,
+        "fast": {
+          "page_used": {"pairs": 60, "p95": 0},
+          "page_total": {"pairs": 60, "p95": 0},
+          "down": {"pairs": 60, "p95": 0.0012182775571677462},
+          "up": {"pairs": 60, "p95": 0.0532999535241081},
+          "working_top": {"pairs": 60, "first": 60, "reference_tied_misses": 0, "overlap": 300, "slots": 300, "common_p95": 0.03125},
+          "private_top": {"pairs": 60, "first": 60, "reference_tied_misses": 0, "overlap": 300, "slots": 300, "common_p95": 0.0},
+          "cpu_top": {"pairs": 60, "first": 59, "reference_tied_misses": 0, "overlap": 299, "slots": 300, "common_p95": 0.0048837408820427974},
+          "io_top": {"pairs": 60, "first": 59, "reference_tied_misses": 0, "overlap": 300, "slots": 300, "common_p95": 0.00926707019191575}
+        },
+        "partial_groups": ["tree"]
+      }
+    },
+    "base_1s": {
+      "utc": "2027-01-02T05:51:38.613310+00:00",
+      "interval": 1.0,
+      "cpus": 32,
+      "windows": 26300,
+      "hashes": ["5070f899de638817106422e3507a4e31fef05706e5e9f4dee025f3c9bcf648aa", "26dace1628337f715a315203103b9f5f02daff38ec6b633400294d8260388dd7"],
+      "summary": {
+        "duration": 65.0000995999435,
+        "groups": {
+          "rust": {"count_range": [1, 1], "cpu_pct": 0.04733, "private_mib": 1.156, "working_mib": 6.852, "handle_delta": 0, "io_bytes": [455, 18554], "disk_bytes": [0, 0], "gpu_engine_p95": null, "gpu_samples": 0},
+          "dotnet": {"count_range": [1, 1], "cpu_pct": 0.0631, "private_mib": 8.672, "working_mib": 31.617, "handle_delta": 0, "io_bytes": [455, 18615], "disk_bytes": [0, 0], "gpu_engine_p95": null, "gpu_samples": 0},
+          "desktop": {"count_range": [1, 1], "cpu_pct": 0.27419, "private_mib": 216.346, "working_mib": 169.799, "handle_delta": -10, "io_bytes": [23363402, 671955], "disk_bytes": [19226624, 1048576], "gpu_engine_p95": 0.0, "gpu_samples": 65},
+          "tree": {"count_range": [8, 10], "cpu_pct": 0.59044, "private_mib": 1041.395, "working_mib": 535.686, "handle_delta": -730, "io_bytes": [53337356, 14898609], "disk_bytes": null, "gpu_engine_p95": 0.07679814148497606, "gpu_samples": 65}
+        },
+        "p95_errors": {"cpu": 0.0, "peak": 0.0, "commit": 0, "physical": 65536, "timestamp": 0},
+        "pairs": 65,
+        "valid": 65,
+        "totals_equal": true,
+        "gpu_system_min_pids": 60,
+        "drive_count": 4,
+        "drives_match": true,
+        "disk_abs_p95": [0, 0],
+        "partial_groups": ["tree"]
+      }
+    },
+    "base_30s": {
+      "utc": "2027-01-02T05:51:46.715550+00:00",
+      "interval": 30.0,
+      "cpus": 32,
+      "windows": 26300,
+      "hashes": ["5070f899de638817106422e3507a4e31fef05706e5e9f4dee025f3c9bcf648aa", "26dace1628337f715a315203103b9f5f02daff38ec6b633400294d8260388dd7"],
+      "summary": {
+        "duration": 1800.000625399989,
+        "groups": {
+          "rust": {"count_range": [1, 1], "cpu_pct": 0.0, "private_mib": 1.164, "working_mib": 6.953, "handle_delta": 0, "io_bytes": [420, 17937], "disk_bytes": [0, 0], "gpu_engine_p95": null, "gpu_samples": 0},
+          "dotnet": {"count_range": [1, 1], "cpu_pct": 0.00038, "private_mib": 8.883, "working_mib": 31.914, "handle_delta": -3, "io_bytes": [420, 17998], "disk_bytes": [0, 0], "gpu_engine_p95": null, "gpu_samples": 0},
+          "desktop": {"count_range": [1, 1], "cpu_pct": 0.25382, "private_mib": 220.422, "working_mib": 176.242, "handle_delta": 1, "io_bytes": [106083338, 30370990], "disk_bytes": [84656128, 36749312], "gpu_engine_p95": 0.0015929962086690234, "gpu_samples": 60},
+          "tree": {"count_range": [8, 10], "cpu_pct": 0.55835, "private_mib": 1052.523, "working_mib": 610.527, "handle_delta": -113, "io_bytes": [460543307, 337693174], "disk_bytes": null, "gpu_engine_p95": 0.0196427671721587, "gpu_samples": 60}
+        },
+        "p95_errors": {"cpu": 0.00044037407820596286, "peak": 0.0, "commit": 0, "physical": 86016, "timestamp": 0},
+        "pairs": 60,
+        "valid": 60,
+        "totals_equal": true,
+        "gpu_system_min_pids": 60,
+        "drive_count": 4,
+        "drives_match": true,
+        "disk_abs_p95": [0, 0],
+        "partial_groups": ["tree"]
+      }
+    }
+  },
+  "device_gpu": {
+    "utc": "2027-01-02T05:33:36.443550+00:00",
+    "summary": {
+      "temperature": {"valid": 65, "before_p95": 0.4799999999999969, "after_p95": 0.4799999999999969},
+      "busy": {"valid": 65, "before_p95": 2.0, "after_p95": 0.0},
+      "used": {"valid": 65, "before_p95": 2.29296875, "after_p95": 0.95703125},
+      "total": {"valid": 65, "before_p95": 0.0, "after_p95": 0.0},
+      "smi_ms_median": 121.0525999777019,
+      "nvml_us_median": 38
+    }
+  },
+  "network_timing": {
+    "utc": "2027-01-02T05:45:01.636001+00:00",
+    "summary": {
+      "interval": 1,
+      "pairs": 65,
+      "calibration_ms": 46.005175,
+      "adapter_counts": [[41], [41], [41]],
+      "same_start": {
+        "median_ms_abs": 43.137,
+        "p95_ms_abs": 72.284,
+        "up": {"mae": 1.170263249624949, "p95": 3.7232385267444883, "raw_abs_median": 36238.0, "raw_abs_p95": 3700945, "dotnet_bytes": 935056763, "rust_bytes": 934804949, "delta_pct": -0.0269303436929422},
+        "down": {"mae": 0.016458137981420536, "p95": 0.04961914659442407, "raw_abs_median": 18149.0, "raw_abs_p95": 54024, "dotnet_bytes": 22747946, "rust_bytes": 22723976, "delta_pct": -0.10537215096255284}
+      },
+      "aligned": {
+        "median_ms_abs": 7.264,
+        "p95_ms_abs": 26.312,
+        "up": {"mae": 0.48218174600241165, "p95": 2.3934691608174425, "raw_abs_median": 1638.0, "raw_abs_p95": 1247402, "dotnet_bytes": 935056763, "rust_bytes": 934942043, "delta_pct": -0.012268773890468081},
+        "down": {"mae": 0.008545835249030544, "p95": 0.028462199288364298, "raw_abs_median": 2040.0, "raw_abs_p95": 31691, "dotnet_bytes": 22747946, "rust_bytes": 22746926, "delta_pct": -0.00448392131755544}
+      }
+    }
+  },
+  "notifications": {
+    "interactive_preview_before_static_link": {"frames": 73, "duration": 3.338, "exit_code": 0, "passed_through": 73, "same_underlying": 73, "focus_unchanged": 73, "moved_left": 2094, "styles": ["0x80800a8"]},
+    "interactive_preview_static": {"frames": 75, "duration": 3.293, "exit_code": 0, "passed_through": 75, "same_underlying": 75, "focus_unchanged": 75, "moved_left": 2097, "styles": ["0x80800a8"]},
+    "passive_no_display": {"duration_seconds": 900.22, "counts": {"wechat": 1, "qq": 0, "system": 1, "monitor": 0}},
+    "event_delivery": {
+      "before": {"gdi": 0, "user": 3, "handles": 132, "private": 1.422, "working": 8.926, "cpu": 0.03125, "io": 135},
+      "during": {"gdi": 8, "user": 7, "handles": 135, "private": 1.898, "working": 10.527, "cpu": 0.046875, "io": 135},
+      "after": {"gdi": 0, "user": 3, "handles": 135, "private": 1.648, "working": 10.062, "cpu": 0.296875, "io": 135},
+      "idle": {"gdi": 0, "user": 3, "handles": 135, "private": 1.648, "working": 10.062, "cpu": 0.296875, "io": 135}
+    },
+    "active_drawing": {"utc": "2027-01-02T06:11:31.046002+00:00", "samples": 50, "duration": 50.00024909991771, "private_mib": 1.91, "working_mib": 10.043, "cpu_pct": 0.22949, "gpu_min_system_pids": 60, "gpu_samples": 0, "gpu_engine_p95": null, "disk_bytes": [0, 0], "io_bytes": [6630, 0]},
+    "repeat_test": {
+      "rounds": 40,
+      "arrival_p95_ms": 82,
+      "first": {"gdi": 0, "user": 1, "handles": 105, "private_mib": 1.543, "write_bytes": 0},
+      "last": {"gdi": 0, "user": 1, "handles": 105, "private_mib": 1.66, "write_bytes": 0}
+    }
+  },
+  "restricted_execution": {
+    "base_1s": {
+      "duration": 65.00040380004793,
+      "groups": {
+        "rust": {"count_range": [1, 1], "cpu_pct": 0.0, "private_mib": 1.168, "working_mib": 6.859, "handle_delta": 0, "io_bytes": [455, 9462], "disk_bytes": null, "gpu_engine_p95": null, "gpu_samples": 0},
+        "dotnet": {"count_range": [1, 1], "cpu_pct": 0.01202, "private_mib": 7.98, "working_mib": 30.52, "handle_delta": -3, "io_bytes": [455, 10240], "disk_bytes": null, "gpu_engine_p95": null, "gpu_samples": 0}
+      },
+      "p95_errors": {"cpu": 0.0, "peak": 0.0, "commit": 0, "physical": 65536, "timestamp": 0},
+      "pairs": 65,
+      "valid": 65,
+      "totals_equal": true,
+      "gpu_system_min_pids": 0,
+      "drive_count": 0,
+      "drives_match": false,
+      "disk_abs_p95": [null, null],
+      "partial_groups": []
+    },
+    "fast_1s": {
+      "duration": 65.00040159991477,
+      "groups": {
+        "rust": {"count_range": [1, 1], "cpu_pct": 0.04808, "private_mib": 1.23, "working_mib": 6.984, "handle_delta": 0, "io_bytes": [455, 59966], "disk_bytes": null, "gpu_engine_p95": null, "gpu_samples": 0},
+        "dotnet": {"count_range": [1, 1], "cpu_pct": 0.11043, "private_mib": 17.48, "working_mib": 46.156, "handle_delta": 5, "io_bytes": [1111, 60849], "disk_bytes": null, "gpu_engine_p95": null, "gpu_samples": 0}
+      },
+      "p95_errors": {"cpu": 0.3616355524471224, "peak": 1.5625, "commit": 0, "physical": 925696, "timestamp": 0},
+      "pairs": 65,
+      "valid": 65,
+      "totals_equal": true,
+      "gpu_system_min_pids": 0,
+      "fast": {
+        "page_used": {"pairs": 65, "p95": 0},
+        "page_total": {"pairs": 65, "p95": 0},
+        "down": {"pairs": 65, "p95": 0.02651348631843764},
+        "up": {"pairs": 65, "p95": 0.8765723578385547},
+        "working_top": {"pairs": 65, "first": 65, "reference_tied_misses": 0, "overlap": 325, "slots": 325, "common_p95": 0.0},
+        "private_top": {"pairs": 65, "first": 65, "reference_tied_misses": 0, "overlap": 312, "slots": 325, "common_p95": 0.0},
+        "cpu_top": {"pairs": 64, "first": 45, "reference_tied_misses": 16, "overlap": 119, "slots": 125, "common_p95": 0.04881942942388424},
+        "io_top": {"pairs": 65, "first": 65, "reference_tied_misses": 0, "overlap": 195, "slots": 195, "common_p95": 4.74603375412116e-07}
+      },
+      "partial_groups": []
+    }
+  },
+  "fault_injection": {
+    "gpu_experiment": {
+      "no_dll": {"exit": 1, "bytes": 0, "sampler_continued": true},
+      "no_symbol": {"exit": 1, "bytes": 0, "sampler_continued": true},
+      "no_device": {"exit": 1, "bytes": 0, "sampler_continued": true}
+    },
+    "isolated_overlay": {
+      "rounds": 3,
+      "arrival_p95_ms": 42,
+      "first": {"gdi": 0, "user": 1, "handles": 105, "private_mib": 1.621, "write_bytes": 0},
+      "last": {"gdi": 0, "user": 1, "handles": 105, "private_mib": 1.621, "write_bytes": 0}
+    }
+  }
+}
