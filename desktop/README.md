@@ -38,14 +38,21 @@
 
 ## 构建与验证
 
-仅开发机需要Python与.NET10 SDK；使用者不需要源码、Python/Node或系统.NET，WebView2 Runtime由系统提供，缺失只显示说明。
+开发机使用 Python 3.12+、.NET 10 SDK 和 Windows x64。用户不需要源码、Python/Node 或系统 .NET。WebView2 Runtime 由系统提供。以下命令从独立源码根目录运行。版本只改 `Zhulong.Desktop.csproj` 的 Version，先核对目标提交与现有安装版的本机增量。运行路径、数据目录、旧输出和已有包不能作为本次构建目标。
 
-~~~bat
-python -X utf8 desktop/build.py
-python -X utf8 desktop/build_installer.py --task-cleanup
-dist\Zhulong\Zhulong.exe --self-test out\desktop-tests
-dist\Zhulong\Zhulong.exe --diagnose out\diagnostics.json
+~~~powershell
+$stamp = Get-Date -Format yyyyMMdd-HHmmss
+$run = "dist/$stamp"
+python -X utf8 desktop/build.py --output "$run/Zhulong"
+python -X utf8 desktop/build_installer.py --runtime "$run/Zhulong" --output $run --task-cleanup
+python -X utf8 desktop/verify_release.py "$run/Zhulong"
+dotnet publish desktop/tests/NativeFixture/NativeFixture.csproj -c Release -r win-x64 --self-contained true -o "out/$stamp/fixture"
+python -X utf8 desktop/verify_release.py "$run/Zhulong" --exercise --fixture "out/$stamp/fixture/Zhulong.NativeFixture.exe"
 ~~~
+
+构建器优先使用仓库 `out/p0-tools/dotnet-local/dotnet.exe`，否则从 PATH 查找。可用 `--sdk` 指定开发机 dotnet.exe，上述辅助程序也用同一 SDK 构建。安装器默认使用 `out/installer-tools/compiler/ISCC.exe`，可用 `--compiler` 指定已核验的 Inno Setup。仅验证便携包可省去安装器步骤。任一步失败都先排查，重建换新目录，禁止从旧运行目录或污染的暂存目录打包。
+
+默认验包核对版本、文件集、大小、SHA-256 和 ZIP 条目。仅对本人刚构建的可信候选运行 `--exercise`，这会在 `out/acceptance` 新建目录，执行完整桌面自测、可选的受控辅助进程测试和 45 秒真实来源采样与隔离库故障恢复。辅助程序、用户数据和验收记录均不分发。安装器摘要只用于留痕，真实安装、升级和卸载需在隔离 Windows 环境另验。详见[发布与回退](../docs/Rust渐进重构.md#发布与回退)。
 
 构建输出dist/Zhulong、同版本便携ZIP和setup.exe。安装编译器仅开发期使用Inno Setup；不加入运行依赖。自包含发布包含.NET/ASP.NET Core框架，Kestrel仅浏览器入口启动时创建；新增框架用于成熟HTTP协议和免HTTP.sys URLACL配置，不能据此宣传常驻资源达标。
 

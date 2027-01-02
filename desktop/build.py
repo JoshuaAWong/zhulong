@@ -7,27 +7,72 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import xml.etree.ElementTree as ET
 import zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
 PROJECT = ROOT / "desktop" / "Zhulong.Desktop"
 WEB_SOURCE = PROJECT / "Web"
-VERSION = "0.3.45"
+CSPROJ = PROJECT / "Zhulong.Desktop.csproj"
+VERSION = ET.parse(CSPROJ).findtext("PropertyGroup/Version")
+MANIFEST = "runtime-manifest.json"
+
+
+def check_destination(path):
+    # 允许另选暂存盘，但不能往运行实例或它的数据、更新目录下写。
+    for parent in (path, *path.parents):
+        if (parent / MANIFEST).exists() or (parent / "Zhulong.exe").exists() or (parent / "installation.json").exists():
+            raise SystemExit(f"拒绝向已有烛龙实例内构建：{parent}")
+
+
+def runtime_files(root):
+    # ZIP 和安装器必须使用完全相同的文件集，发现混入文件立即中止。
+    files = {}
+    for path in sorted(root.rglob("*")):
+        relative = path.relative_to(root)
+        if (path.is_symlink() or path.is_junction() or path.name.casefold() in
+                {"data", "updates", "installation.json", "settings.json", "actions.json", ".git", ".env"}
+                or path.suffix.lower() in {".cs", ".csproj", ".sln", ".py", ".pyc", ".rs", ".pdb",
+                                           ".db", ".db-wal", ".db-shm", ".sqlite", ".sqlite3", ".jsonl", ".log"}):
+            raise SystemExit(f"运行目录含非发行内容：{relative}")
+        if path.is_file() and relative.as_posix() != MANIFEST:
+            files[relative.as_posix()] = {"size": path.stat().st_size, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+    for name in ("Zhulong.exe", "Web/index.html", "Assets/zhulong-next.ico"):
+        if name not in files:
+            raise SystemExit(f"运行产物缺少：{name}")
+    return files
+
+
+def verify_runtime(root):
+    manifest = root / MANIFEST
+    if manifest.is_symlink() or not manifest.is_file():
+        raise SystemExit("需要独立构建的运行清单。")
+    files = runtime_files(root)
+    if json.loads(manifest.read_text(encoding="utf-8-sig")) != {"version": VERSION, "mode": "portable", "files": files}:
+        raise SystemExit("版本、文件集或摘要与运行清单不一致。")
+    return files
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", type=Path, default=ROOT / "dist" / "Zhulong")
-    parser.add_argument("--sdk", type=Path, default=ROOT / "out/p0-tools/dotnet-local/dotnet.exe")
+    local_sdk = ROOT / "out/p0-tools/dotnet-local/dotnet.exe"
+    parser.add_argument("--sdk", type=Path, default=local_sdk if local_sdk.exists() else shutil.which("dotnet"))
     args = parser.parse_args()
     output = args.output.resolve()
-    output.mkdir(parents=True, exist_ok=True)
+    archive = output.parent / f"Zhulong-{VERSION}-win-x64.zip"
+    check_destination(output)
+    if output.exists() or archive.exists():
+        raise SystemExit("请指定新的构建目录及包路径，已有运行目录或同名 ZIP 不会被覆盖。")
+    if args.sdk is None or not args.sdk.is_file():
+        raise SystemExit("请用 --sdk 指定 .NET 10 SDK 的 dotnet.exe。")
+    output.mkdir(parents=True)
     environment = os.environ.copy()
     environment.update(DOTNET_ROOT=str(args.sdk.resolve().parent),
                        DOTNET_CLI_HOME=str(ROOT / "out/p0-tools/dotnet-home"),
-                       NUGET_PACKAGES=str(ROOT / "out/p0-tools/nuget"),
+                       NUGET_PACKAGES=environment.get("NUGET_PACKAGES", str(ROOT / "out/p0-tools/nuget")),
                        DOTNET_CLI_TELEMETRY_OPTOUT="1", DOTNET_SKIP_FIRST_TIME_EXPERIENCE="1")
-    subprocess.run([str(args.sdk), "publish", str(PROJECT / "Zhulong.Desktop.csproj"),
+    subprocess.run([str(args.sdk.resolve()), "publish", str(CSPROJ), "-p:RestoreLockedMode=true",
                     "-c", "Release", "-r", "win-x64", "--self-contained", "true", "-o", str(output),
                     "-p:Version=" + VERSION, "-p:UseSharedCompilation=false", "-p:DebugType=None"], check=True, env=environment)
     web = output / "Web"
@@ -54,16 +99,17 @@ def main():
         "数据在data目录，升级保留该目录；运行无需源码、Python或Node。\n"
         "需要系统已有Microsoft Edge WebView2 Runtime；本包不会自动安装。\n"
         "本程序独立采样，不连接旧烛龙；托盘提供设置、暂停、限流、导入及按需浏览器入口。\n", encoding="utf-8", newline="\n")
-    files = {}
-    for file in output.rglob("*"):
-        if file.is_file() and not any(part.casefold() in {"data", "updates"} for part in file.relative_to(output).parts) and file.name not in {"runtime-manifest.json", "installation.json"}:
-            files[file.relative_to(output).as_posix()] = {"size": file.stat().st_size, "sha256": hashlib.sha256(file.read_bytes()).hexdigest()}
-    (output / "runtime-manifest.json").write_text(json.dumps({"version": VERSION, "mode": "portable", "files": files}, ensure_ascii=False, indent=2), encoding="utf-8", newline="\n")
-    archive = output.parent / f"Zhulong-{VERSION}-win-x64.zip"
-    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as package:
-        for name in (*files, "runtime-manifest.json"):
-            package.write(output / name, "Zhulong/" + name)
-    print(json.dumps({"runtime": str(output), "archive": str(archive), "files": len(files), "bytes": sum(item["size"] for item in files.values())}, ensure_ascii=False))
+    files = runtime_files(output)
+    (output / MANIFEST).write_text(json.dumps({"version": VERSION, "mode": "portable", "files": files}, ensure_ascii=False, indent=2), encoding="utf-8", newline="\n")
+    with zipfile.ZipFile(archive, "x", zipfile.ZIP_DEFLATED) as package:
+        for name in (*files, MANIFEST):
+            # ZipInfo 用标准纪元，避免文件时间或目录遍历顺序改变包摘要。
+            package.writestr(zipfile.ZipInfo("Zhulong/" + name), (output / name).read_bytes(), zipfile.ZIP_DEFLATED)
+    with archive.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    print(json.dumps({"runtime": str(output), "archive": str(archive), "version": VERSION, "files": len(files),
+                      "sha256": digest,
+                      "bytes": sum(item["size"] for item in files.values())}, ensure_ascii=False))
 
 
 if __name__ == "__main__":

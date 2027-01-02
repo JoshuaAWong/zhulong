@@ -6,10 +6,10 @@
   #define OutputDir "..\dist"
 #endif
 #ifndef AppVersion
-  #define AppVersion "0.3.45"
+  #error "Use desktop/build_installer.py to pass AppVersion."
 #endif
 #ifndef VersionInfoNumber
-  #define VersionInfoNumber "0.3.45.0"
+  #error "Use desktop/build_installer.py to pass VersionInfoNumber."
 #endif
 
 [Setup]
