@@ -50,6 +50,15 @@ dotnet publish desktop/tests/NativeFixture/NativeFixture.csproj -c Release -r wi
 python -X utf8 desktop/verify_release.py "$run/Zhulong" --exercise --fixture "out/$stamp/fixture/Zhulong.NativeFixture.exe"
 ~~~
 
+要连同实际旧便携包演练，请用以下两条命令替代上面的最后一条。先将 `$previousZip` 设为已独立核对来源和摘要的较低版本 ZIP 路径。测试工具和旧 ZIP 均不放进候选运行树。
+
+~~~powershell
+dotnet publish desktop/tests/PortableUpgrade/PortableUpgrade.csproj -c Release -r win-x64 --self-contained true -o "out/$stamp/upgrade"
+python -X utf8 desktop/verify_release.py "$run/Zhulong" --exercise --fixture "out/$stamp/fixture/Zhulong.NativeFixture.exe" --upgrade-check "out/$stamp/upgrade/PortableUpgrade.exe" $previousZip
+~~~
+
+演练只在新的 `out/acceptance` 子目录解压旧包，先核验旧清单及文件集，复制本次探针关闭后的数据和设置。第一次在完整换包后模拟启动失败，核对旧版摘要和新增文件撤回。第二次用实际候选执行启动诊断。两次均验证探针文件、旧更新留存及非清单文件。结果见该目录的 `summary.json`。测试目录可能包含本机采样和配置，禁止随包提交。此流程不启动旧程序，也不测试旧库升级后的业务兼容性。
+
 构建器优先使用仓库 `out/p0-tools/dotnet-local/dotnet.exe`，否则从 PATH 查找。可用 `--sdk` 指定开发机 dotnet.exe，上述辅助程序也用同一 SDK 构建。安装器默认使用 `out/installer-tools/compiler/ISCC.exe`，可用 `--compiler` 指定已核验的 Inno Setup。仅验证便携包可省去安装器步骤。任一步失败都先排查，重建换新目录，禁止从旧运行目录或污染的暂存目录打包。
 
 默认验包核对版本、文件集、大小、SHA-256 和 ZIP 条目。仅对本人刚构建的可信候选运行 `--exercise`，这会在 `out/acceptance` 新建目录，执行完整桌面自测、可选的受控辅助进程测试和 45 秒真实来源采样与隔离库故障恢复。辅助程序、用户数据和验收记录均不分发。安装器摘要只用于留痕，真实安装、升级和卸载需在隔离 Windows 环境另验。详见[发布与回退](../docs/Rust渐进重构.md#发布与回退)。

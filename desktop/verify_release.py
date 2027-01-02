@@ -52,9 +52,13 @@ def main():
     parser.add_argument("runtime", type=Path, help="build.py 新生成的受信运行目录")
     parser.add_argument("--exercise", action="store_true", help="运行已有桌面自测和 45 秒隔离采样")
     parser.add_argument("--fixture", type=Path, help="同时测试本轮构建的 Zhulong.NativeFixture.exe")
+    parser.add_argument("--upgrade-check", type=Path, nargs=2, metavar=("CHECKER", "PREVIOUS_ZIP"),
+                        help="用本轮构建的 PortableUpgrade.exe 和可信旧 ZIP 演练失败回退与成功升级")
     args = parser.parse_args()
-    if args.fixture and not args.exercise:
-        parser.error("--fixture 必须与 --exercise 一起使用")
+    if (args.fixture or args.upgrade_check) and not args.exercise:
+        parser.error("--fixture 和 --upgrade-check 只能与 --exercise 一起使用")
+    if args.upgrade_check and not all(p.is_file() for p in args.upgrade_check):
+        parser.error("需要提供已构建的演练工具和可信旧 ZIP")
     runtime = args.runtime.resolve()
     archive = runtime.parent / f"Zhulong-{VERSION}-win-x64.zip"
     installer = runtime.parent / f"Zhulong-{VERSION}-setup.exe"
@@ -67,6 +71,11 @@ def main():
         output = Path(tempfile.mkdtemp(prefix=VERSION + "-", dir=root))
         print(output, flush=True)
         info.update(exercise(runtime, args.fixture, output))
+        if args.upgrade_check:
+            checker, old = args.upgrade_check
+            result = subprocess.run([checker.resolve(), runtime, archive, old.resolve()],
+                                    cwd=output, stdout=subprocess.PIPE, check=True, timeout=180)
+            info["portable_upgrade"] = json.loads(result.stdout)
         info["finished_utc"] = datetime.now(timezone.utc).isoformat()
         (output / "summary.json").write_text(json.dumps(info, indent=2), encoding="utf-8", newline="\n")
     print(json.dumps(info))
