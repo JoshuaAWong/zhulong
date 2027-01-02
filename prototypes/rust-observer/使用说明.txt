@@ -1,0 +1,31 @@
+烛龙 · 墨信    Windows x64 独立试用版
+
+双击 zhulong-observer.exe 看约 5 秒水墨弹幕。预览会自行退出，既不加载配置也不监听消息。
+无需安装，不会替换原有烛龙、托盘和挂件。请在独立目录使用，勿解压到烛龙的日用目录。
+
+使用真实通知
+1. 解压后，用记事本打开同目录的 observer.json。把第一项 enabled 改为 true。
+2. 微信、QQ、系统告警、Codex 四项分别是 wechat、qq、system、codex。不需要的改为 false。
+3. 在本文件夹打开 PowerShell，粘贴下面一行启动。窗口会显示已接入和不可用的来源。
+
+   .\zhulong-observer.exe listen 2>&1 | Out-Host
+
+4. 想停止时，在本目录的另一个 PowerShell 窗口运行下面一行。修改设置后需要先停再开。
+
+   .\zhulong-observer.exe stop | Out-Host
+
+只预览自己的样式   .\zhulong-observer.exe preview .\observer.json | Out-Host
+
+样式
+theme 为 "night" 墨色或 "day" 纸色。lanes 轨道数 1–4，top_percent 距主屏工作区顶部 0–70%。
+duration_ms 单条停留 3000–20000 毫秒，opacity 不透明度 25–100，font_px 基准字号 16–40。
+JSON 请保存为 UTF-8，保留双引号和逗号。按来源过滤，3 秒内同类合并，排队超过 30 秒丢弃。
+
+可见范围
+只显示来源和简短状态。不会打开聊天、模拟点击、注入进程或标为已读。
+微信需要客户端发出任务栏闪动。QQ 同时支持本机匹配的 Windows 推送事件。免打扰、客户端前台、
+未注册或通道未启用时可能没有提醒。闪动只表示请求注意，不能用来统计未读数。
+系统支持 Windows 严重、错误和资源不足事件，也识别烛龙发出的资源告警。
+Codex 从本机 sessions 下新增的任务事件识别开始、等待、完成、失败或中止，不展示正文。
+没有收到提醒时，先看启动输出。若提示没有可用来源，请核对开关和 Codex 的 sessions 目录。
+停止后即可移走本试用目录，不会改动系统自启、烛龙设置或聊天数据。

@@ -1,0 +1,13 @@
+{
+  "enabled": false,
+  "wechat": true,
+  "qq": true,
+  "system": true,
+  "codex": true,
+  "theme": "night",
+  "lanes": 3,
+  "top_percent": 12,
+  "duration_ms": 8500,
+  "opacity": 92,
+  "font_px": 24
+}

@@ -9,6 +9,15 @@
 
 便携包更新前可用 `desktop/verify_release.py --exercise --upgrade-check` 在新目录演练真实换包、失败回退及数据留存。只用自行核对过的旧包和本地构建的候选。安装版需另验安装、升级和卸载。
 
+## 独立试用 · 墨信
+
+[Rust 原型](prototypes/rust-observer/README.md)提供透明滚动提醒和只读采样对照。解压到独立目录，双击 `zhulong-observer.exe` 仅预览约 5 秒。真实监听默认关闭。按[使用说明](prototypes/rust-observer/使用说明.txt)配置微信、QQ、系统告警、Codex、轨道、位置、速度和昼夜样式，手动开始或停止。
+
+![墨色微信预览](docs/evidence/observer-night.png)
+![纸色 Codex 预览](docs/evidence/observer-day.png)
+
+预览文字为示例。真实聊天只提示来源，取决于系统是否发出闪动或可识别的推送。没有提醒时先看命令输出和应用的通知设置。原型不读聊天内容、不点窗口、不改变配置或接手处置。真实来信与未读状态验证见[阶段记录](docs/Rust渐进重构.md)。原来的托盘、挂件和数据位置保持不变。
+
 ## 既有桌面版功能
 
 新版是项目当前的运行和开发入口。新版使用自己的程序目录、配置与数据库，旧版代码与历史可留档。运行入口为独立目录的 Zhulong.exe。0.2.7 的程序和系统托盘使用 C 朱印，贴边挂件顶部使用 A 玉龙，详见[桌面运行说明](desktop/README.md)。
